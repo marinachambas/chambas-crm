@@ -268,9 +268,14 @@ tr.daytoday td{background:var(--hover)}
 .pf-r span{color:var(--text-2)}
 @media (max-width:640px){.pf-r{grid-template-columns:1fr;gap:0}}
 .nbadge{display:inline-block;min-width:18px;padding:0 6px;margin-left:6px;border-radius:10px;background:#2383e2;color:#fff;font-size:11px;font-weight:600;line-height:18px;text-align:center}
-.plus-btn{width:22px;height:22px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:#2383e2;font-size:16px;font-weight:700;line-height:18px;cursor:pointer;flex:none;margin-top:1px}
+.plus-btn{height:24px;padding:0 9px;border-radius:6px;border:1px solid #2383e2;background:var(--bg);color:#2383e2;font-size:12.5px;font-weight:600;line-height:22px;cursor:pointer;flex:none;white-space:nowrap}
 .plus-btn:hover{background:rgba(35,131,226,.1)}
-.plus-btn.on{background:rgba(35,131,226,.13);border-color:#2383e2;font-size:13px}
+.plus-btn.on{background:rgba(35,131,226,.13)}
+.lb{display:flex;flex-direction:column;gap:6px;max-width:560px}
+.lb-r{display:grid;grid-template-columns:28px auto 1fr 32px auto;gap:8px;align-items:center}
+.lb-m{text-align:center}
+.lb-bar{height:8px;border-radius:4px;background:var(--hover);overflow:hidden}
+.lb-bar div{height:100%;background:#2383e2;border-radius:4px}
 .notif-card.nuevo{border-color:#2383e2;box-shadow:0 0 0 1px rgba(35,131,226,.25)}
 .kn-res{align-items:center;flex-wrap:wrap;justify-content:flex-end}
 .kn-res select{font:inherit;font-size:13px;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text)}
@@ -2878,7 +2883,7 @@ function renderTodo(mode = "hoy") {
   const chips = [["all", mode === "atr" ? "Atrasadas" : "Pendientes", open.length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])]
     .map(([id, l, n]) => `<button class="rchip${todoFilter === id ? " on" : ""}" data-todof="${esc(id)}">${OWNER_COLOR[id] ? `<span class="dot ${OWNER_COLOR[id]}"></span>` : ""}${l} <b>${n}</b></button>`).join("");
   // al elegir a una persona, solo se ven las pestañas donde tiene tareas
-  const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter);
+  const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter) || todoFilter === "done"; // en Hechas y por persona solo se ven las categorías con tareas
   const cuenta = g => show.filter(t => t.grupo === g).length;
   const selCol = OWNER_COLOR[todoFilter] || "gray";
   const macrosVis = porPersona ? TODO_MACROS.filter(m => m[1].some(g => cuenta(g))) : TODO_MACROS;
@@ -2896,7 +2901,7 @@ function renderTodo(mode = "hoy") {
   const item = t => {
     const a = t.a, d = t.d, isDone = d && d.done;
     return `<div class="todo-item${isDone ? " done" : ""}">
-      ${t.tipo === "ticket" ? (segK[t.key.slice(3)] ? `<button class="plus-btn on" data-segplus="${esc(t.key)}" title="En seguimiento: ver en Notificaciones">✓</button>` : `<button class="plus-btn" data-segplus="${esc(t.key)}" title="Dar seguimiento a esta conversación en Notificaciones">+</button>`) : ""}
+      ${t.tipo === "ticket" ? (segK[t.key.slice(3)] ? `<button class="plus-btn on" data-segplus="${esc(t.key)}" title="Ver en Notificaciones">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="${esc(t.key)}" title="Dar seguimiento a esta conversación en Notificaciones">+ Seguir</button>`) : ""}
       ${t.tipo === "pdec" || t.tipo === "rec" ? "" : `<label class="todo-check"><input type="checkbox" data-todochk="${esc(t.key)}" ${isDone ? "checked" : ""} ${d && db ? "" : "disabled"} aria-label="Marcar como hecha"></label>`}
       <span class="tl-btns">${a.wa ? `<a class="wa-btn" href="https://wa.me/${esc(a.wa)}${t.msg ? "?text=" + encodeURIComponent(t.msg(t.owner || "tu ejecutivo")) : ""}" target="_blank" rel="noopener" title="${t.msg ? "Abrir WhatsApp con el mensaje escrito" : "Escribirle por WhatsApp"}">${WA_ICON}</a>` : ""}${kapsoBtn(a.wa)}</span>
       <div class="todo-body">
@@ -3097,7 +3102,7 @@ function renderTickets() {
     <td>${t.mot.length ? t.mot.map(m => `<span class="tk-tag" style="border-color:${motLbl[m][1]};color:${motLbl[m][1]}">${esc(motLbl[m][0])}</span>`).join(" ") : '<span class="muted small">sin clasificar</span>'}</td>
     <td>${t.c ? (t.c.resuelto ? tag(t.c.equipo ? "Resuelto · equipo" : "Resuelto · bot", "green") : tag(t.fromThem ? "Pendiente · le toca al equipo" : "Pendiente", t.fromThem ? "red" : "yellow")) : tag(t.status === "ended" ? "Cerrado" : "Abierto", "gray")}</td>
     <td class="small" style="max-width:320px">${esc((t.c && t.c.resumen) || t.ultimo.slice(0, 140))}</td>
-    <td class="small muted" style="white-space:nowrap">${esc(fmtShort(mxDate(t.creado)))}<div>${t.n} mensajes</div></td>
+    <td class="small muted" style="white-space:nowrap">${esc(fmtShort(mxDate(t.creado)))}<div>${t.n} mensajes</div><div style="margin-top:4px">${segK[t.id] ? `<button class="plus-btn on" data-segplus="tk:${esc(t.id)}">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="tk:${esc(t.id)}" title="Dar seguimiento en Notificaciones">+ Seguir</button>`}</div></td>
   </tr>`).join("");
   const sinCls = rows.filter(t => !t.c).length;
   const note = tkClasificando ? `<div class="note">Clasificando tickets con Claude… ${tkClasificando.done} de ${tkClasificando.total}</div>`
@@ -3583,8 +3588,10 @@ async function seguirTicket(key) {
   if (segK[id]) { section = "notif"; render(); return; }
   const tk = todoTasks().find(x => x.key === key);
   const c = tkCls[id] || {};
-  const a = (tk && tk.a) || {};
-  const doc = { conv:id, ph:normPh(c.ph || a.wa || ""), empresa:a.empresa || "", email:a.email || "", owner:tk ? (ownerOf({ ...tk, d:todoDocs[tk.key] }) || "") : "", por:localStorage_get("crm_autor") || "", at:hoyMx(), estado:"abierto",
+  const tr = tkRows.find(x => x.id === id) || {};
+  const du = c.ph ? ticketDueno(c, c.ph) : {};
+  const a = (tk && tk.a) || { empresa:du.empresa || tr.nombre || (c.ph ? "+" + c.ph : ""), email:"", wa:c.ph || tr.ph || "" };
+  const doc = { conv:id, ph:normPh(c.ph || a.wa || ""), empresa:a.empresa || "", email:a.email || "", owner:tk ? (ownerOf({ ...tk, d:todoDocs[tk.key] }) || "") : (du.owner && du.owner !== "Bot" ? du.owner : ""), por:localStorage_get("crm_autor") || "", at:hoyMx(), estado:"abierto",
     motivo:(c.motivos || []).join(","), resumenTicket:c.resumen || "", resumen:"", hasta:"", visto:hoyMx() };
   segK = { ...segK, [id]:doc }; render();
   try { await db.collection("seg_kapso").doc(id).set(doc); toast("En seguimiento: lo ves en Notificaciones"); } catch (_) { const n = { ...segK }; delete n[id]; segK = n; render(); toast("No se guardó"); return; }
@@ -3673,9 +3680,9 @@ async function agregarSugerencia() {
   const ta = document.getElementById("kn-txt"), texto = (ta && ta.value || "").trim();
   if (!texto || !db) return;
   const por = document.getElementById("kn-aut").value; try { localStorage.setItem("crm_autor", por); } catch (_) {}
-  const id = `k${Date.now()}`, doc = { texto:texto.slice(0, 3000), por, at:hoyMx(), estado:"sugerencia" };
+  const id = `k${Date.now()}`, doc = { texto:texto.slice(0, 3000), por, at:hoyMx(), estado:"porhacer" };
   kNotas = { ...kNotas, [id]:doc }; ta.value = ""; render();
-  try { await db.collection("kapso_notas").doc(id).set(doc); toast("Sugerencia agregada"); } catch (_) { const n = { ...kNotas }; delete n[id]; kNotas = n; render(); toast("No se guardó"); }
+  try { await db.collection("kapso_notas").doc(id).set(doc); toast("Enviada: ya está en Por hacer"); kView = "hacer"; render(); } catch (_) { const n = { ...kNotas }; delete n[id]; kNotas = n; render(); toast("No se guardó"); }
 }
 async function cambiarNota(id, patch) {
   const prev = kNotas[id]; if (!prev || !db) return;
@@ -3690,34 +3697,45 @@ async function borrarNota(id) {
 function renderKapsoNotas() {
   const yo = localStorage_get("crm_autor") || "Marina";
   const todas = Object.entries(kNotas).map(([id, x]) => ({ id, ...x }));
-  const sug = todas.filter(x => x.estado !== "cambio").sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const porHacer = todas.filter(x => x.estado !== "cambio").sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const cam = todas.filter(x => x.estado === "cambio").sort((a, b) => String(b.hechoAt).localeCompare(String(a.hechoAt)));
   const q = query.trim().toLowerCase(), filt = arr => arr.filter(x => !q || `${x.texto} ${x.por} ${x.hechoPor || ""}`.toLowerCase().includes(q));
   const quien = (n, f) => `${tag(n || "—", OWNER_COLOR[n] || "gray")} <span class="muted small">${esc(fechaHora(f))}</span>`;
-  const tabs = `<div class="seg2 todo-gtabs sel-gray" style="margin-top:14px"><button aria-pressed="${kView === "sug"}" data-kview="sug">Sugerencias<span class="n">${sug.length}</span></button><button aria-pressed="${kView === "cam"}" data-kview="cam">Cambios<span class="n">${cam.length}</span></button></div>`;
-  const sel = `<select id="kn-aut">${NOTA_AUTORES.map(x => `<option${x === yo ? " selected" : ""}>${x}</option>`).join("")}</select>`;
+  const tabs = `<div class="seg2 todo-gtabs sel-gray" style="margin-top:14px"><button aria-pressed="${kView === "sug"}" data-kview="sug">Sugerencias<span class="n">${todas.length}</span></button><button aria-pressed="${kView === "hacer"}" data-kview="hacer">Por hacer<span class="n">${porHacer.length}</span></button><button aria-pressed="${kView === "cam"}" data-kview="cam">Cambios<span class="n">${cam.length}</span></button></div>`;
+  const ranking = (titulo, campo, arr, unidad) => {
+    const cnt = {}; arr.forEach(x => { const k = x[campo]; if (k) cnt[k] = (cnt[k] || 0) + 1; });
+    const lista = Object.entries(cnt).sort((a, b) => b[1] - a[1]);
+    const max = Math.max(1, ...lista.map(x => x[1]));
+    const medalla = i => ["🥇", "🥈", "🥉"][i] || `${i + 1}.`;
+    return `<div class="rsec"><div class="rsec-h">${titulo}</div>${lista.length ? `<div class="lb">${lista.map(([n, c], i) => `<div class="lb-r"><span class="lb-m">${medalla(i)}</span>${tag(n, OWNER_COLOR[n] || "gray")}<div class="lb-bar"><div style="width:${c / max * 100}%"></div></div><b>${c}</b><span class="muted small">${c === 1 ? unidad[0] : unidad[1]}</span></div>`).join("")}</div>` : '<div class="muted small">Todavía no hay datos.</div>'}</div>`;
+  };
   if (kView === "sug") {
-    const items = filt(sug).map(x => `<div class="todo-item">
+    const sel = `<select id="kn-aut">${NOTA_AUTORES.map(x => `<option${x === yo ? " selected" : ""}>${x}</option>`).join("")}</select>`;
+    return `${tabs}
+      <div class="todo-instr" style="margin-top:10px">Escribe aquí los cambios que hay que hacerle al bot de soporte de Kapso. Al enviarla, la sugerencia pasa a <b>Por hacer</b>.</div>
+      <div class="nm-new" style="max-width:760px"><textarea id="kn-txt" rows="3" placeholder="Ej. El bot no entiende cuando piden factura con la palabra “recibo”; agregarlo a la detección"></textarea>
+        <div class="nm-row"><label class="small muted">Escribe: ${sel}</label><button class="btn-primary" data-knadd ${db ? "" : "disabled"}>Enviar sugerencia</button></div></div>
+      ${ranking("Quién ha hecho más sugerencias", "por", todas, ["sugerencia", "sugerencias"])}`;
+  }
+  if (kView === "hacer") {
+    const items = filt(porHacer).map(x => `<div class="todo-item">
         <label class="todo-check"><input type="checkbox" data-knhecho="${esc(x.id)}" ${db ? "" : "disabled"} aria-label="Marcar como hecho" title="Marcar como hecho: pasa a Cambios con el nombre de “Lo resolvió”"></label>
         <div class="todo-body"><div class="nm-txt">${esc(x.texto)}</div><div class="v-mail" style="margin-top:4px">Sugerido por ${quien(x.por, x.at)}</div></div>
         <div class="pp-actions kn-res"><label class="small muted">Lo resolvió: <select data-knquien="${esc(x.id)}">${NOTA_AUTORES.map(o => `<option${o === yo ? " selected" : ""}>${o}</option>`).join("")}</select></label><button class="btn-primary" data-knok="${esc(x.id)}" ${db ? "" : "disabled"}>Marcar como hecho</button><button class="end-btn" data-kndel="${esc(x.id)}">Borrar</button></div>
       </div>`).join("");
     return `${tabs}
-      <div class="todo-instr" style="margin-top:10px">Cambios que hay que hacerle al bot de soporte de Kapso. Cuando se haga el cambio, elige quién lo resolvió y pica <b>Marcar como hecho</b> (o la casilla): pasa a <b>Cambios</b> con su nombre, día y hora.</div>
-      <div class="nm-new" style="max-width:760px"><textarea id="kn-txt" rows="3" placeholder="Ej. El bot no entiende cuando piden factura con la palabra “recibo”; agregarlo a la detección"></textarea>
-        <div class="nm-row"><label class="small muted">Escribe: ${sel}</label><button class="btn-primary" data-knadd ${db ? "" : "disabled"}>Agregar sugerencia</button></div></div>
-      <div style="margin-top:14px">${items || `<div class="state"><b>No hay sugerencias pendientes</b></div>`}</div>`;
+      <div class="todo-instr" style="margin-top:10px">Cuando se haga el cambio en el bot, elige quién lo resolvió y pica <b>Marcar como hecho</b> (o la casilla): pasa a <b>Cambios</b> con su nombre, día y hora.</div>
+      <div style="margin-top:10px">${items || `<div class="state"><b>No hay cambios por hacer</b></div>`}</div>
+      ${ranking("Quién ha hecho más cambios", "hechoPor", cam, ["cambio", "cambios"])}`;
   }
   const items = filt(cam).map(x => `<div class="todo-item done">
       <div class="todo-body"><div class="nm-txt">${esc(x.texto)}</div>
         <div class="v-mail" style="margin-top:4px">Sugerido por ${quien(x.por, x.at)}</div>
         <div class="v-mail">Cambio hecho por ${quien(x.hechoPor, x.hechoAt)}</div></div>
-      <div class="pp-actions"><button class="end-btn" data-knreab="${esc(x.id)}">Regresar a sugerencias</button></div>
+      <div class="pp-actions"><button class="end-btn" data-knreab="${esc(x.id)}">Regresar a por hacer</button></div>
     </div>`).join("");
-  return `${tabs}
-    <div style="margin-top:10px">${items || `<div class="state"><b>Todavía no hay cambios hechos</b></div>`}</div>`;
+  return `${tabs}<div style="margin-top:14px">${items || `<div class="state"><b>Todavía no hay cambios hechos</b></div>`}</div>`;
 }
-
 function renderDayPanel() {
   const el = $("panel");
   const evs = visible().filter(r => r.vence === dayId).sort((x, y) => x.real - y.real);
@@ -4151,7 +4169,7 @@ document.addEventListener("click", e => {
   const kok = t.closest("[data-knok]"); if (kok) { const id = kok.dataset.knok, sel = document.querySelector(`[data-knquien="${id}"]`), quien = (sel && sel.value) || ""; try { localStorage.setItem("crm_autor", quien); } catch (_) {} cambiarNota(id, { estado:"cambio", hechoPor:quien, hechoAt:hoyMx() }); toast(`Pasó a Cambios · resuelto por ${quien}`); return; }
   const kv_ = t.closest("[data-kview]"); if (kv_) { kView = kv_.dataset.kview; render(); return; }
   const kd_ = t.closest("[data-kndel]"); if (kd_) { borrarNota(kd_.dataset.kndel); return; }
-  const kr_ = t.closest("[data-knreab]"); if (kr_) { cambiarNota(kr_.dataset.knreab, { estado:"sugerencia", hechoPor:null, hechoAt:null }); return; }
+  const kr_ = t.closest("[data-knreab]"); if (kr_) { cambiarNota(kr_.dataset.knreab, { estado:"porhacer", hechoPor:null, hechoAt:null }); return; }
   const sgp = t.closest("[data-segplus]"); if (sgp) { seguirTicket(sgp.dataset.segplus); return; }
   const sgr = t.closest("[data-segres]"); if (sgr) { guardarSeg(sgr.dataset.segres, { estado:"resuelto", resueltoAt:hoyMx() }); toast("Marcado como resuelto"); return; }
   const sgb = t.closest("[data-segreab]"); if (sgb) { guardarSeg(sgb.dataset.segreab, { estado:"abierto" }); return; }
