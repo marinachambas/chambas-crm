@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 2.5 · ChambasAI</title>
+<title>Growth 2.5.1 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -272,6 +272,8 @@ tr.daytoday td{background:var(--hover)}
 .plus-btn:hover{background:rgba(35,131,226,.1)}
 .plus-btn.on{background:rgba(35,131,226,.13);border-color:#2383e2;font-size:13px}
 .notif-card.nuevo{border-color:#2383e2;box-shadow:0 0 0 1px rgba(35,131,226,.25)}
+.kn-res{align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.kn-res select{font:inherit;font-size:13px;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text)}
 .tk-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px}
 .tk-dates input{font:inherit;font-size:13px;padding:3px 6px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--text)}
 .tk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:10px}
@@ -444,7 +446,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 2.5</h1>
+    <h1 id="app-name">Growth 2.5.1</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -2876,7 +2878,7 @@ function renderTodo(mode = "hoy") {
   const chips = [["all", mode === "atr" ? "Atrasadas" : "Pendientes", open.length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])]
     .map(([id, l, n]) => `<button class="rchip${todoFilter === id ? " on" : ""}" data-todof="${esc(id)}">${OWNER_COLOR[id] ? `<span class="dot ${OWNER_COLOR[id]}"></span>` : ""}${l} <b>${n}</b></button>`).join("");
   // al elegir a una persona, solo se ven las pestañas donde tiene tareas
-  const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter);
+  const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter) || todoFilter === "done"; // en Hechas y por persona solo se ven las categorías con tareas
   const cuenta = g => show.filter(t => t.grupo === g).length;
   const selCol = OWNER_COLOR[todoFilter] || "gray";
   const macrosVis = porPersona ? TODO_MACROS.filter(m => m[1].some(g => cuenta(g))) : TODO_MACROS;
@@ -3696,12 +3698,12 @@ function renderKapsoNotas() {
   const sel = `<select id="kn-aut">${NOTA_AUTORES.map(x => `<option${x === yo ? " selected" : ""}>${x}</option>`).join("")}</select>`;
   if (kView === "sug") {
     const items = filt(sug).map(x => `<div class="todo-item">
-        <label class="todo-check"><input type="checkbox" data-knhecho="${esc(x.id)}" ${db ? "" : "disabled"} aria-label="Marcar como hecho" title="Marcar como hecho: pasa a Cambios"></label>
+        <label class="todo-check"><input type="checkbox" data-knhecho="${esc(x.id)}" ${db ? "" : "disabled"} aria-label="Marcar como hecho" title="Marcar como hecho: pasa a Cambios con el nombre de “Lo resolvió”"></label>
         <div class="todo-body"><div class="nm-txt">${esc(x.texto)}</div><div class="v-mail" style="margin-top:4px">Sugerido por ${quien(x.por, x.at)}</div></div>
-        <div class="pp-actions"><button class="end-btn" data-kndel="${esc(x.id)}">Borrar</button></div>
+        <div class="pp-actions kn-res"><label class="small muted">Lo resolvió: <select data-knquien="${esc(x.id)}">${NOTA_AUTORES.map(o => `<option${o === yo ? " selected" : ""}>${o}</option>`).join("")}</select></label><button class="btn-primary" data-knok="${esc(x.id)}" ${db ? "" : "disabled"}>Marcar como hecho</button><button class="end-btn" data-kndel="${esc(x.id)}">Borrar</button></div>
       </div>`).join("");
     return `${tabs}
-      <div class="todo-instr" style="margin-top:10px">Cambios que hay que hacerle al bot de soporte de Kapso. Al marcar la casilla de una sugerencia, pasa a <b>Cambios</b> con quién la hizo y cuándo.</div>
+      <div class="todo-instr" style="margin-top:10px">Cambios que hay que hacerle al bot de soporte de Kapso. Cuando se haga el cambio, elige quién lo resolvió y pica <b>Marcar como hecho</b> (o la casilla): pasa a <b>Cambios</b> con su nombre, día y hora.</div>
       <div class="nm-new" style="max-width:760px"><textarea id="kn-txt" rows="3" placeholder="Ej. El bot no entiende cuando piden factura con la palabra “recibo”; agregarlo a la detección"></textarea>
         <div class="nm-row"><label class="small muted">Escribe: ${sel}</label><button class="btn-primary" data-knadd ${db ? "" : "disabled"}>Agregar sugerencia</button></div></div>
       <div style="margin-top:14px">${items || `<div class="state"><b>No hay sugerencias pendientes</b></div>`}</div>`;
@@ -3713,7 +3715,6 @@ function renderKapsoNotas() {
       <div class="pp-actions"><button class="end-btn" data-knreab="${esc(x.id)}">Regresar a sugerencias</button></div>
     </div>`).join("");
   return `${tabs}
-    <div class="small muted" style="margin:10px 0 4px">Quien marca un cambio como hecho: ${sel}</div>
     <div style="margin-top:10px">${items || `<div class="state"><b>Todavía no hay cambios hechos</b></div>`}</div>`;
 }
 
@@ -4147,6 +4148,7 @@ document.addEventListener("click", e => {
   const cr_ = t.closest("[data-comresp]"); if (cr_) { responderContacto(cr_.dataset.cid, cr_.dataset.comresp); return; }
   const cmr_ = t.closest("[data-comr]"); if (cmr_) { comRange = cmr_.dataset.comr; render(); return; }
   if (t.closest("[data-knadd]")) { agregarSugerencia(); return; }
+  const kok = t.closest("[data-knok]"); if (kok) { const id = kok.dataset.knok, sel = document.querySelector(`[data-knquien="${id}"]`), quien = (sel && sel.value) || ""; try { localStorage.setItem("crm_autor", quien); } catch (_) {} cambiarNota(id, { estado:"cambio", hechoPor:quien, hechoAt:hoyMx() }); toast(`Pasó a Cambios · resuelto por ${quien}`); return; }
   const kv_ = t.closest("[data-kview]"); if (kv_) { kView = kv_.dataset.kview; render(); return; }
   const kd_ = t.closest("[data-kndel]"); if (kd_) { borrarNota(kd_.dataset.kndel); return; }
   const kr_ = t.closest("[data-knreab]"); if (kr_) { cambiarNota(kr_.dataset.knreab, { estado:"sugerencia", hechoPor:null, hechoAt:null }); return; }
@@ -4191,7 +4193,7 @@ setInterval(renderUpdated, 60000);
 window.addEventListener("hashchange", () => { actOn = location.hash === "#actividad"; render(); });
 document.addEventListener("change", e => {
   const kh = e.target && e.target.dataset && e.target.dataset.knhecho;
-  if (kh) { const sel = document.getElementById("kn-aut"); const quien = (sel && sel.value) || localStorage_get("crm_autor") || ""; try { localStorage.setItem("crm_autor", quien); } catch (_) {} cambiarNota(kh, { estado:"cambio", hechoPor:quien, hechoAt:hoyMx() }); toast("Pasó a Cambios"); return; } const c = e.target && e.target.closest && e.target.closest("[data-todochk]"); if (c) todoToggle(c.dataset.todochk, c.checked); const dd = e.target && e.target.dataset && e.target.dataset.tkd; if (dd) { if (dd === "desde") tkDesde = e.target.value; else tkHasta = e.target.value; render(); } });
+  if (kh) { const sel = document.querySelector(`[data-knquien="${kh}"]`); const quien = (sel && sel.value) || localStorage_get("crm_autor") || ""; try { localStorage.setItem("crm_autor", quien); } catch (_) {} cambiarNota(kh, { estado:"cambio", hechoPor:quien, hechoAt:hoyMx() }); toast("Pasó a Cambios"); return; } const c = e.target && e.target.closest && e.target.closest("[data-todochk]"); if (c) todoToggle(c.dataset.todochk, c.checked); const dd = e.target && e.target.dataset && e.target.dataset.tkd; if (dd) { if (dd === "desde") tkDesde = e.target.value; else tkHasta = e.target.value; render(); } });
 
 render(); renderUpdated();
 (async () => { mcp = await use("mcp"); initDb(); load(); loadKapso(); loadRisk(); loadCancels(); sample = await use("sample"); render(); startAutoSummary(); })();
