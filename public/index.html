@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 2.8 · ChambasAI</title>
+<title>Growth 2.9 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -462,7 +462,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 2.8</h1>
+    <h1 id="app-name">Growth 2.9</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -1188,6 +1188,60 @@ function renderSoporte() {
 let cancelPages = 0;
 const SLACK_SERVER = "Slack", SLACK_CHANNEL = "C08DP2PPUAJ", CANCEL_DAYS = 90;
 let cancels = [], cancelByPay = {}, cancelByEmail = {}, cancelState = "idle", cancelErr = "";
+// ---------- Slack #tickets-soporte: avisos del Agente de Soporte (asistencia humana → Soporte · factura → Factura) ----------
+const SLACK_TK_CHANNEL = "C0BS8AET1T5", SLACK_TK_DAYS = 30;
+let slkTk = [], slkFac = [], slkTkState = "idle", slkTkErr = "";
+const desHtml = x => String(x || "").replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&");
+function parseSlackTickets(text) {
+  const out = [];
+  String(text || "").split(/\n(?=### Result )|\n(?=\d+\. #)/).forEach(raw0 => {
+    const b = desHtml(raw0).replace(/^>\s?/gm, "").replace(/\*/g, "");
+    const tm = b.match(/(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}):\d{2} C[SD]T/);
+    const iso = tm ? new Date(`${tm[1]}T${tm[2]}:00-06:00`).toISOString() : "";
+    const g = re => { const m = b.match(re); return m ? m[1].trim() : ""; };
+    const fac = b.match(/(FAC-\d+) · factura por aprobar/);
+    if (fac) { out.push({ kind:"aprobar", folio:fac[1], ph:normPh(g(/Pidi[oó]:[^(\n]*\((\d{10,13})\)/)), url:g(/(https:\/\/chambas-customers\.vercel\.app\/factura\.html\?t=[0-9a-f]+)/), at:iso }); return; }
+    const k = b.match(/Cliente necesita (asistencia humana|su factura)/);
+    if (!k) return;
+    const ctx = ((b.split(/Contexto:/)[1] || "").split(/Link a Kapso:/)[0] || "").split("\n").map(x => x.replace(/^\s*[•\-]\s*/, "").trim()).filter(Boolean);
+    out.push({ kind:k[1] === "su factura" ? "factura" : "humana", ticket:g(/Ticket:\s*(\d+)/), empresa:g(/Empresa:\s*([^\n]+)/), cliente:g(/Cliente:\s*([^\n]+)/),
+      email:g(/Correo:[^\n]*?mailto:([^|>\s]+)/) || g(/Correo:\s*(\S+@\S+)/), num:g(/N[uú]mero:\s*(\d+)/), tema:g(/Tema:\s*([^\n]+)/), ctx:ctx.slice(0, 8),
+      conv:g(/conversation_id=([0-9a-f-]{36})/), at:iso });
+  });
+  return out;
+}
+async function loadSlackTickets(fresh = false) {
+  if (!mcp) return;
+  slkTkState = "loading";
+  const after = String(Math.floor((Date.now() - SLACK_TK_DAYS * 864e5) / 1000));
+  const leer = async frase => {
+    const all = []; let cursor = null;
+    for (let i = 0; i < 40; i++) {
+      const args = { query:`"${frase}" in:<#${SLACK_TK_CHANNEL}>`, include_bots:true, include_context:false, limit:20, response_format:"detailed", sort:"timestamp", after };
+      if (cursor) args.cursor = cursor;
+      const res = await mcp.callTool(SLACK_SERVER, "slack_search_public", args, { cache:{ staleTime:5 * 60 * 1000, gcTime:24 * 3600 * 1000, refresh:fresh } });
+      let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) { p = { results:p }; } }
+      const found = parseSlackTickets(p?.results || p?.messages || "");
+      all.push(...found);
+      const m = String(p?.pagination_info || "").match(/cursor:?\s*`([^`]+)`/);
+      cursor = m ? m[1] : null;
+      if (!found.length || !cursor) break;
+    }
+    return all;
+  };
+  try {
+    const avisos = await leer("Cliente necesita");
+    const aprob = await leer("factura por aprobar");
+    // un aviso por conversación: el más reciente (los anteriores se juntan como historial)
+    const porConv = kind => { const m = {}; avisos.filter(x => x.kind === kind).sort((a, b) => String(a.at).localeCompare(String(b.at))).forEach(x => { const k = x.conv || ("t" + x.ticket); const prev = m[k]; m[k] = { ...x, primero:prev ? prev.primero : x.at, n:(prev ? prev.n : 0) + 1, tickets:[...new Set([...(prev ? prev.tickets : []), x.ticket].filter(Boolean))] }; }); return Object.values(m); };
+    slkTk = porConv("humana");
+    slkFac = porConv("factura").map(x => { const ph = normPh(x.num); const a = aprob.filter(y => y.ph && y.ph === ph).sort((p, q) => String(q.at).localeCompare(String(p.at)))[0]; return a ? { ...x, folio:a.folio, url:a.url } : x; });
+    slkTkState = "ok"; slkTkErr = "";
+  } catch (e) {
+    slkTkState = "error"; slkTkErr = (e && (e.code || e.message)) || "error";
+  }
+  render();
+}
 function parseCancels(text) {
   const out = [];
   String(text || "").split(/\n(?=\d+\. #)|\n\n(?=[^\n]*<[^>\n]+>: )/).forEach(b => {
@@ -2805,14 +2859,47 @@ function todoTasks() {
       lines:[`Día ${dia} de 30 · <b>${r.post}</b> postulados · <b>${r.real}</b> reales · <b>${r.asist}</b> asistencias · <b>${r.contr}</b> contratados · vence ${esc(fmtShort(r.vence))}`, quejaKapso(r.wa)].filter(Boolean),
       msg:o => `Hola, soy ${o} de Chambas 👋 Te comparto cómo va tu vacante "${r.vacante}" a 15 días: ${r.post} postulados, ${r.real} candidatos que pasaron tus filtros y ${r.asist} ${r.asist === 1 ? "asistencia registrada" : "asistencias registradas"}. ¿Cómo te ha ido con las entrevistas? Si quieres, te ayudamos a mejorar los resultados.` });
   });
+  // 13) Avisos de #tickets-soporte (Slack): "asistencia humana" → Soporte (junto con lo que detecta Kapso, sin duplicar) · "su factura" → Factura
+  const limSlk = new Date(Date.now() - SLACK_TK_DAYS * 864e5).toISOString();
+  const keyReabre = (base, x) => { const d = todoDocs[base]; return d && d.done && d.doneAt && x.at && new Date(x.at) > new Date(String(d.doneAt).replace(" ", "T") + (String(d.doneAt).length <= 19 ? "-06:00" : "")) ? `${base}:${x.ticket || x.at.slice(0, 16)}` : base; };
+  const ctxLines = x => [`${x.ticket ? `<b>Ticket ${esc(x.tickets.length > 1 ? x.tickets.map(n => "#" + n).join(", ") : "#" + x.ticket)}</b> · ` : ""}${x.tema ? `Tema: <b>${esc(x.tema)}</b>` : ""} · ${esc(fechaHora(x.at))} · <span class="muted">#tickets-soporte</span>`, ...x.ctx.slice(0, 4).map(c => "• " + esc(c))];
+  slkTk.filter(x => x.at >= limSlk).forEach(x => {
+    const ph = normPh(x.num);
+    const kap = x.conv && tasks.find(t => t.tipo === "ticket" && t.key === `tk:${x.conv}`);
+    if (kap) { kap.lines = [...ctxLines(x), ...(kap.lines || [])]; kap.slack = true; return; }
+    const asig = asignacionTicket(x.at); if (asig > hoy) return;
+    const du = tkOwner(ph);
+    if (du.acc && noContactar[du.acc]) return;
+    const owner = duenoSoporte(du.owner, { pide_at:x.at }, ph, x.conv) || "Berny";
+    const base = x.conv ? `tk:${x.conv}` : `tks:${x.ticket}`;
+    const r = raw.find(v => normPh(v.wa) === ph);
+    tasks.push({ key:keyReabre(base, x), conv:x.conv || "", asig, acc:du.acc || ("tel:" + ph), fixedOwner:owner, grupo:"Soporte", tipo:"ticket", peso:(Date.now() - new Date(x.at)) / 36e5, slack:true,
+      a:{ empresa:x.empresa || du.empresa || (r && r.empresa) || x.cliente || "+" + ph, email:x.email || (r && r.email) || "", tel:(r && r.tel) || "+" + ph, wa:ph },
+      head:`Atender ticket de <b>${esc(x.empresa || du.empresa || x.cliente || "+" + ph)}</b>${x.cliente && x.empresa ? ` · ${esc(x.cliente)}` : ""} · pidió asistencia humana`,
+      lines:ctxLines(x) });
+  });
+  const facTels = new Set(tasks.filter(t => t.tipo === "fac_emi").map(t => normPh(t.facWa || t.a.wa)).filter(Boolean));
+  slkFac.filter(x => x.at >= limSlk).forEach(x => {
+    const ph = normPh(x.num);
+    if (facTels.has(ph)) return;
+    const du = tkOwner(ph);
+    if (du.acc && noContactar[du.acc]) return;
+    const base = `facslack:${x.conv || x.ticket}`;
+    const r = raw.find(v => normPh(v.wa) === ph);
+    tasks.push({ key:keyReabre(base, x), conv:x.conv || "", asig:laboral(String(asignacionTicket(x.at))), acc:du.acc || ("tel:" + ph), grupo:"Factura", tipo:"fac_slack", peso:(Date.now() - new Date(x.at)) / 36e5,
+      a:{ empresa:x.empresa || du.empresa || (r && r.empresa) || x.cliente || "+" + ph, email:x.email || (r && r.email) || "", tel:(r && r.tel) || "+" + ph, wa:ph },
+      head:`Factura de <b>${esc(x.empresa || du.empresa || x.cliente || "+" + ph)}</b>${x.cliente && x.empresa ? ` · ${esc(x.cliente)}` : ""}`,
+      lines:[...ctxLines(x), ...(x.url ? [`<a href="${esc(x.url)}" target="_blank" rel="noopener">Revisar y aprobar ${esc(x.folio || "la factura")} ↗</a>`] : [])] });
+  });
   tasks.push(...tareasComunicacion(hoy));
   tasks.sort((x, y) => (x.grupo === y.grupo ? (y.peso || 0) - (x.peso || 0) : 0));
   return tasks.filter(t => !(todoDocs[t.key] && todoDocs[t.key].eliminada));
 }
 const TODO_TIPOS = {
+  fac_slack:{ titulo:"Clientes que necesitan su factura (#tickets-soporte)", instr:"Avisos del Agente de Soporte en Slack #tickets-soporte: el cliente pidió su factura o tiene un problema con ella. Revisar el contexto, emitir o corregir la factura (si hay liga de aprobación, revisarla ahí), contestarle en Kapso y marcar como hecha." },
   fac_sol:{ titulo:"Pidieron factura y faltan sus datos", instr:"Pedirles su Constancia de Situación Fiscal (o RFC, razón social, código postal, régimen y correo). Cuando la manden, la tarea pasa sola a “Emitir factura”." },
   fac_emi:{ titulo:"Emitir factura", instr:"Ya mandaron sus datos fiscales: emitir la factura y enviarla. Al terminar, pica “Marcar emitida”. Si al final no se va a emitir, pica “Marcar no emitida”. Las dos se actualizan también en la sección Facturas." },
-  ticket:{ titulo:"Tickets de soporte sin resolver", instr:"Tickets donde el cliente pidió hablar con una persona, quiere cancelar o quiere comprar más, y que siguen sin resolverse. Contestar en Kapso y marcar como hecha cuando quede resuelto." },
+  ticket:{ titulo:"Tickets de soporte sin resolver", instr:"Salen de los avisos de “asistencia humana” en Slack #tickets-soporte y de lo que detecta Claude en Kapso (sin duplicar la misma conversación). Tickets donde el cliente pidió hablar con una persona, quiere cancelar o quiere comprar más, y que siguen sin resolverse. Contestar en Kapso y marcar como hecha cuando quede resuelto." },
   react:{ titulo:"Clientes sin publicar en más de 3 meses", instr:"Clientes que llevan más de 3 meses sin publicar, no tienen vacantes activas ni plan, y no tienen quejas en Kapso. Escribirles para saber si tienen una nueva vacante que cubrir. El botón de WhatsApp abre con el mensaje escrito." },
   pagofallo:{ titulo:"Su pago no pasó", instr:"El cobro falló pero el cliente NO canceló su suscripción. Escribirle para que revise su método de pago o pague por transferencia. Desaparece sola cuando el cobro pasa o si cancela." },
   rec:{ titulo:"¿Te contestó el cliente?", instr:"El día hábil anterior le escribiste a estos clientes. Marca si te contestaron: si no, la tarea vuelve en Reintentos para escribirles otra vez (máximo 3 mensajes en 3 días distintos)." },
@@ -2843,7 +2930,7 @@ const ejecCuentaEn = (acc, f) => {
 const ejecDeCuenta = acc => ejecCuentaEn(acc, localToday());
 // tareas nuevas nunca van con Rodrigo: antes del 3 dic van con Berny; después, la mitad de Ilan queda sin asignar hasta el 7
 const reemplazoNuevo = o => o !== "Rodrigo" ? o : localToday() < F_AITANA ? "Berny" : null;
-const TIPOS_FACTURA = new Set(["fac_sol", "fac_emi"]);
+const TIPOS_FACTURA = new Set(["fac_sol", "fac_emi", "fac_slack"]);
 const ownerOf = t => {
   const d = t.d;
   // una tarea ya asignada se queda con quien la tiene: Aitana e Ilan empiezan en limpio, sin nada que haya dejado Rodrigo
@@ -2858,7 +2945,7 @@ const ownerOf = t => {
 };
 // reestructura: tareas abiertas de Rodrigo asignadas desde el 18 de noviembre en Atención a cliente →
 // seguimientos y recordatorios se eliminan; factura, soporte y reintentos pasan a Berny. Las anteriores se quedan con Rodrigo.
-const TIPOS_ATENCION = new Set(["seg8", "seg10", "seg15", "rec", "fac_sol", "fac_emi", "ticket", "reint"]);
+const TIPOS_ATENCION = new Set(["seg8", "seg10", "seg15", "rec", "fac_sol", "fac_emi", "fac_slack", "ticket", "reint"]);
 let reestructuraHecha = false;
 async function reestructuraRodrigo() {
   if (reestructuraHecha || !db || !Object.keys(todoDocs).length) return;
@@ -3728,7 +3815,8 @@ const SEG_MACROS = new Set(["Revenue", "Atención a cliente"]);
 // Conversación de Kapso de una tarea: los tickets traen su id; las demás tareas de Revenue y Atención a cliente usan la conversación más reciente de su WhatsApp
 function segConvId(t) {
   if (!t || !SEG_MACROS.has(macroDe(t.grupo))) return "";
-  if (t.tipo === "ticket") return t.key.slice(3);
+  if (t.conv) return t.conv;
+  if (t.tipo === "ticket") return t.conv || t.key.slice(3).split(":")[0];
   const k = t.a && t.a.wa && kapso[normPh(t.a.wa)];
   if (!k || !(k.convs || []).length) return "";
   return k.convs.slice().sort((x, y) => (y.at > x.at ? 1 : -1))[0].id;
@@ -3736,7 +3824,7 @@ function segConvId(t) {
 async function seguirTicket(key) {
   if (!db) return;
   const tk = todoTasks().find(x => x.key === key);
-  const id = key.startsWith("tk:") ? key.slice(3) : segConvId(tk);
+  const id = tk ? segConvId(tk) : key.startsWith("tk:") ? key.slice(3) : "";
   if (!id) { toast("Esta tarea no tiene conversación en Kapso"); return; }
   if (segK[id]) { section = "notif"; render(); return; }
   const c = tkCls[id] || {};
@@ -3993,7 +4081,7 @@ function renderInner() {
   if (loadState === "loading" && !raw.length) { $("content").innerHTML = skeleton(); return; }
   if (section === "sop") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderSoporte(); return; }
   if (section === "fact") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderFacturas(); return; }
-  if (section === "todo") { const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Días anteriores<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "kapso"}" data-todoview="kapso">Kapso<span class="n">${Object.values(kNotas).filter(x => x.estado !== "cambio").length}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals(); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr") { $("content").innerHTML = renderTodo("atr"); return; } $("content").innerHTML = renderTodo(); return; }
+  if (section === "todo") { const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Días anteriores<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "kapso"}" data-todoview="kapso">Kapso<span class="n">${Object.values(kNotas).filter(x => x.estado !== "cambio").length}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals(); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr") { $("content").innerHTML = renderTodo("atr"); return; } $("content").innerHTML = renderTodo(); return; }
   if (section === "ins") $("seg").innerHTML = [["canc90", "Cancelaciones · 90 días"], ["canc30", "Cancelaciones · 30 días"], ["cancres", "Cancelaciones · 90 vs 30"], ["resp", "Tiempo de respuesta"], ["clientes", "Clientes"], ["contratados", "Contratados"], ["comunicacion", "Comunicación"]].map(([id, l]) => `<button aria-pressed="${insView === id}" data-insview="${id}">${l}</button>`).join("");
   if (section === "ins") { if (cancDState === "idle") loadCancData(); $("content").innerHTML = insView === "comunicacion" ? renderComunicacion() : insView === "contratados" ? renderContratadosIns() : insView === "clientes" ? renderClientes() : insView === "resp" ? renderRespuesta() : insView === "cancres" ? renderCancResumen() : renderCancelaciones(insView === "canc30" ? 30 : 90); if (openId) renderPanel(); return; }
   if (section === "cal" && calView === "pack") {
