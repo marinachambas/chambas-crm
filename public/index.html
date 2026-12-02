@@ -2865,9 +2865,18 @@ function todoTasks() {
   const limSlk = new Date(Date.now() - SLACK_TK_DAYS * 864e5).toISOString();
   const keyReabre = (base, x) => { const d = todoDocs[base]; return d && d.done && d.doneAt && x.at && new Date(x.at) > new Date(String(d.doneAt).replace(" ", "T") + (String(d.doneAt).length <= 19 ? "-06:00" : "")) ? `${base}:${x.ticket || x.at.slice(0, 16)}` : base; };
   const ctxLines = x => [`${x.ticket ? `<b>Ticket ${esc(x.tickets.length > 1 ? x.tickets.map(n => "#" + n).join(", ") : "#" + x.ticket)}</b> · ` : ""}${x.tema ? `Tema: <b>${esc(x.tema)}</b>` : ""} · ${esc(fechaHora(x.at))} · <span class="muted">#tickets-soporte</span>`, ...x.ctx.slice(0, 4).map(c => "• " + esc(c))];
+  // nombre de la empresa que viene en Slack para los tickets de Kapso (por conversación o por teléfono)
+  const slkPorConv = {}, slkPorTel = {};
+  [...slkFac, ...slkTk].sort((a, b) => String(a.at).localeCompare(String(b.at))).forEach(x => { if (!(x.empresa || x.cliente)) return; if (x.conv) slkPorConv[x.conv] = x; const ph = normPh(x.num); if (ph) slkPorTel[ph] = x; });
+  tasks.filter(t => t.tipo === "ticket" && !t.slack).forEach(t => {
+    const x = slkPorConv[t.key.slice(3)] || slkPorTel[normPh(t.a.wa)]; if (!x) return;
+    const nombre = x.empresa || x.cliente, viejo = t.a.empresa;
+    t.a = { ...t.a, empresa:nombre, email:t.a.email || x.email || "" };
+    if (t.head) t.head = t.head.replace(`<b>${esc(viejo)}</b>`, `<b>${esc(nombre)}</b>${x.cliente && x.empresa ? ` · ${esc(x.cliente)}` : ""}`);
+  });
   slkTk.filter(x => x.at >= limSlk).forEach(x => {
     const ph = normPh(x.num);
-    const kap = x.conv && tasks.find(t => t.tipo === "ticket" && t.key === `tk:${x.conv}`);
+    const kap = tasks.find(t => t.tipo === "ticket" && (x.conv ? t.key === `tk:${x.conv}` : false)) || tasks.find(t => t.tipo === "ticket" && ph && normPh(t.a.wa) === ph);
     if (kap) { kap.lines = [...ctxLines(x), ...(kap.lines || [])]; kap.slack = true; return; }
     const asig = asignacionTicket(x.at); if (asig > hoy) return;
     const du = tkOwner(ph);
@@ -3144,7 +3153,7 @@ function renderTodo(mode = "hoy") {
       ${t.fixedOwner ? `<span class="tag ${OWNER_COLOR[t.owner] || "gray"}" title="Esta tarea siempre la atiende ${esc(t.owner)}">${esc(t.owner)}</span>${ejecDeCuenta(t.acc) && ejecDeCuenta(t.acc) !== t.owner ? `<div class="vs" style="text-align:right;white-space:nowrap" title="Ejecutivo de la cuenta en soporte">soporte: ${tag(ejecDeCuenta(t.acc), OWNER_COLOR[ejecDeCuenta(t.acc)] || "gray")}</div>` : ""}` : t.owner ? `<button class="tag ${OWNER_COLOR[t.owner] || "gray"}" data-todoreasig="${esc(t.key)}" data-todoacc="${esc(t.acc || "")}" title="Clic para pasar la cuenta (con todas sus tareas) al otro ejecutivo">${esc(t.owner)}</button>` : '<span class="muted small">asignando…</span>'}
     </div>`;
   };
-  const html = Object.entries(groups).map(([g, tipos]) => `<div class="todo-group">${Object.entries(tipos).map(([tp, arr]) => `<div class="todo-type"><div class="todo-type-h"><b>${esc(TODO_TIPOS[tp].titulo)}</b> <span class="muted">· ${arr.length}</span></div><div class="todo-instr">${esc(TODO_TIPOS[tp].instr)}</div>${arr.map(item).join("")}</div>`).join("")}</div>`).join("");
+  const html = Object.entries(groups).map(([g, tipos]) => `<div class="todo-group">${Object.entries(tipos).map(([tp, arr]) => `<div class="todo-type"><div class="todo-type-h"><b>${esc(TODO_TIPOS[tp].titulo)}</b> <span class="muted">· ${arr.length}</span></div><div class="todo-instr">${esc(TODO_TIPOS[tp].instr)}${(tp === "ticket" || tp === "fac_slack") && slkTkState === "error" ? `<div class="small zero" style="margin-top:4px">No se pudo leer Slack #tickets-soporte: ${esc(slkTkErr)}</div>` : ""}</div>${arr.map(item).join("")}</div>`).join("")}</div>`).join("");
   const resumenAtr = mode === "atr" ? `<div class="atr-sum">${TODO_FILTRO_PERSONAS.map(o => { const mine = open.filter(t => t.owner === o); if (!mine.length) return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <span class="good">al día ✓</span></div>`; const n = Math.max(0, ...mine.map(t => t.d ? diasHabilesTipo(t.tipo, creadaDe(t.d), hoyD) : 0)); return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <b class="${mine.length >= 10 ? "zero" : "low"}">${mine.length}</b> ${mine.length === 1 ? "atrasada" : "atrasadas"} <span class="muted small">· la más vieja de hace ${n} ${n === 1 ? "día" : "días"}</span></div>`; }).join("")}</div>` : "";
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
   return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>
