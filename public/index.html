@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 2.7 · ChambasAI</title>
+<title>Growth 2.8 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -301,6 +301,7 @@ tr.daytoday td{background:var(--hover)}
 .prog-days{display:flex;gap:6px;align-items:flex-end;height:58px;margin:14px 0 10px;padding-top:4px}
 .pd{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}
 .pd-bar{width:100%;max-width:22px;border-radius:3px 3px 0 0;min-height:2px}
+.prog-weeks{display:flex;gap:8px;align-items:flex-end;margin:14px 0 10px}.pw{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;text-align:center}.pw .pd-bar{max-width:34px}.pw-n{font-size:11px;white-space:nowrap}.pw-p{font-size:11px;color:var(--text-3);margin-bottom:3px}.pw.today .pd-l{font-weight:700;color:var(--text)}
 .prog-days.mes{gap:2px;overflow:hidden}.prog-days.mes .pd{min-width:0;flex:1 1 0}.prog-days.mes .pd-l{font-size:8px;overflow:hidden;max-width:100%;text-align:center}
 .cal-nav{display:flex;align-items:center;gap:12px;margin-top:16px}
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-top:10px}
@@ -461,7 +462,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 2.7</h1>
+    <h1 id="app-name">Growth 2.8</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -2279,7 +2280,10 @@ function renderProgreso() {
   const unDia = ini === fin, abierto = fin >= hoy;
   const { hechas, pend } = progDatos(ini, fin);
   const nDias = Math.round((new Date(fin + "T12:00:00") - new Date(ini + "T12:00:00")) / 864e5) + 1;
-  const dias = unDia ? [] : Array.from({ length:nDias }, (_, i) => addDias(ini, i)).filter(dd => nDias <= 7 || esDiaHab(dd));
+  const dias = unDia || nDias > 7 ? [] : Array.from({ length:nDias }, (_, i) => addDias(ini, i));
+  // Este mes: una barra por semana (lunes a domingo, recortada al mes) con tareas hechas y % de cumplimiento
+  const semanas = [];
+  if (nDias > 7) { for (let w = ini; w <= fin; w = addDias(lunesDe(w), 7)) { const wf = addDias(lunesDe(w), 6) > fin ? fin : addDias(lunesDe(w), 6); semanas.push({ ini:w, fin:wf, datos:w > hoy ? { hechas:[], pend:[] } : progDatos(w, wf) }); } }
   const masDias3 = d => ymd(new Date(new Date(d + "T12:00:00").getTime() + 3 * 864e5));
   const ventasUp = sheetVentas.filter(v => /upsell/i.test(v.tipo) && v.d >= ini && v.d <= fin);
   const card = o => {
@@ -2332,7 +2336,8 @@ function renderProgreso() {
         ${pct >= 100 && total ? '<div class="small good">🏆 ¡Todo al día!</div>' : pct >= 80 ? '<div class="small good">🔥 ¡Vas muy bien!</div>' : ""}</div>
       </div>
       ${puntual}
-      ${dias.length ? `<div class="prog-days${nDias > 7 ? " mes" : ""}">${dias.map(dd => { const n = h.filter(x => x.d.doneAt.slice(0, 10) === dd).length; return `<div class="pd${dd === hoy ? " today" : ""}" title="${n} el ${esc(fmtShort(dd))}"><div class="pd-bar" style="height:${n / maxDia * 40}px;background:${col}"></div><div class="pd-l">${etiqueta(dd)}</div></div>`; }).join("")}</div>` : '<div style="height:12px"></div>'}
+      ${semanas.length ? (() => { const ws = semanas.map(w => { const hh = w.datos.hechas.filter(x => x.owner === o).length, pp = w.datos.pend.filter(x => x.owner === o).length; return { ...w, hh, pct:hh + pp ? Math.round(hh / (hh + pp) * 100) : null }; }); const mx = Math.max(1, ...ws.map(w => w.hh));
+        return `<div class="prog-weeks">${ws.map(w => `<div class="pw${w.ini <= hoy && hoy <= w.fin ? " today" : ""}" title="Semana ${esc(fmtShort(w.ini))} – ${esc(fmtShort(w.fin))}"><div class="pw-n">${w.ini > hoy ? "&nbsp;" : `<b>${w.hh}</b> ${w.hh === 1 ? "tarea" : "tareas"}`}</div><div class="pw-p">${w.pct == null ? "—" : w.pct + "%"}</div><div class="pd-bar" style="height:${w.hh / mx * 40}px;background:${w.pct == null ? "var(--hover-strong)" : w.pct >= 80 ? "#4dab9a" : w.pct >= 50 ? "#d9730d" : "#e03e3e"}"></div><div class="pd-l">${esc(fmtShort(w.ini))}–${esc(String(Number(w.fin.slice(8))))}</div></div>`).join("")}</div>`; })() : dias.length ? `<div class="prog-days${nDias > 7 ? " mes" : ""}">${dias.map(dd => { const n = h.filter(x => x.d.doneAt.slice(0, 10) === dd).length; return `<div class="pd${dd === hoy ? " today" : ""}" title="${n} el ${esc(fmtShort(dd))}"><div class="pd-bar" style="height:${n / maxDia * 40}px;background:${col}"></div><div class="pd-l">${etiqueta(dd)}</div></div>`; }).join("")}</div>` : '<div style="height:12px"></div>'}
       <div class="prog-mets">${mets.map(([l, v, sub]) => `<div class="pm${v ? "" : " zero-m"}"><span>${l}${sub ? `<div class="small muted">${esc(sub)}</div>` : ""}</span><b>${v}</b></div>`).join("")}</div>
     </div>`;
   };
@@ -2498,10 +2503,23 @@ const QUEJA_LBL = {
 const QUEJA_NOCONT = new Set(["no_reply", "t1_barrier_interview:reclutador"]);
 const QUEJA_MIN_NOCONT = 5;
 const lunesDe = d => { const x = new Date(d + "T12:00:00"); const k = (x.getDay() + 6) % 7; x.setDate(x.getDate() - k); return ymd(x); };
-const TODO_OWNERS = ["Rodrigo", "Berny"];
-// Por ahora no se le asignan tareas nuevas a Rodrigo: lo que ya tiene se queda con él y lo nuevo va con Berny
+const TODO_OWNERS = ["Rodrigo", "Berny", "Aitana", "Ilan"];
+// Rodrigo ya no recibe tareas nuevas. Sus clientes se reparten 50/50 solo para tareas NUEVAS: una mitad con Aitana desde el 3 de diciembre y la otra con Ilan desde el 7;
+// lo que Rodrigo dejó abierto se queda con él (o pasa a Berny / se elimina según la reestructura). Aitana e Ilan empiezan sin acumulado.
+// (mientras tanto, las tareas nuevas de la mitad de Ilan quedan sin asignar). Las cuentas nuevas siguen yendo con Berny.
 const NO_ASIGNAR = new Set(["Rodrigo"]);
-const ASIGNABLES = TODO_OWNERS.filter(o => !NO_ASIGNAR.has(o));
+const ASIGNABLES = ["Berny"];
+const F_AITANA = "2026-12-03", F_ILAN = "2026-12-07", F_CORTE_RODRIGO = "2026-11-18";
+const hashStr = x => { let h = 2166136261; for (const ch of String(x)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+// facturación: 100% Berny hasta el 6 de diciembre; desde el 7, 50% Berny, 25% Aitana, 25% Ilan
+const poolFactura = (key, f) => f < F_ILAN ? "Berny" : ["Berny", "Berny", "Aitana", "Ilan"][hashStr(key) % 4];
+// soporte: desde el 3 de diciembre parejo entre Berny y Aitana; desde el 7 entre Berny, Aitana e Ilan
+const poolSoporte = (key, f) => f < F_ILAN ? ["Berny", "Aitana"][hashStr(key) % 2] : ["Berny", "Aitana", "Ilan"][hashStr(key) % 3];
+let _mitadRef = null, _mitad = {};
+function mitadRodrigo(acc) {
+  if (_mitadRef !== accOwner) { _mitadRef = accOwner; _mitad = {}; Object.keys(accOwner).filter(k => accOwner[k] && accOwner[k].owner === "Rodrigo").sort().forEach((k, i) => { _mitad[k] = i % 2 ? "Ilan" : "Aitana"; }); }
+  return _mitad[acc] || (hashStr(acc) % 2 ? "Ilan" : "Aitana");
+}
 const reemplazo = o => NO_ASIGNAR.has(o) ? ASIGNABLES[0] : o;
 let todoDocs = {}, todoFilter = "all", todoGrupo = "Cuentas $2,500";
 const TODO_MACROS = [
@@ -2781,7 +2799,7 @@ function todoTasks() {
   });
   tasks.push(...tareasComunicacion(hoy));
   tasks.sort((x, y) => (x.grupo === y.grupo ? (y.peso || 0) - (x.peso || 0) : 0));
-  return tasks;
+  return tasks.filter(t => !(todoDocs[t.key] && todoDocs[t.key].eliminada));
 }
 const TODO_TIPOS = {
   fac_sol:{ titulo:"Pidieron factura y faltan sus datos", instr:"Pedirles su Constancia de Situación Fiscal (o RFC, razón social, código postal, régimen y correo). Cuando la manden, la tarea pasa sola a “Emitir factura”." },
@@ -2806,14 +2824,49 @@ let todoAssigning = false;
 let accOwner = {};
 // solo Rodrigo y Berny pueden ser dueños de una cuenta; Moy solo tiene sus tareas fijas (upsells, reactivar, compras)
 const ejecValido = o => TODO_OWNERS.includes(o);
-const ejecDeCuenta = acc => { const o = acc && accOwner[acc] && accOwner[acc].owner; return ejecValido(o) ? o : null; };
+// dueño de la cuenta en una fecha: los clientes de Rodrigo pasan a Aitana (desde el 3 dic) o a Ilan (desde el 7 dic)
+const ejecCuentaEn = (acc, f) => {
+  const o = acc && accOwner[acc] && accOwner[acc].owner;
+  if (!ejecValido(o)) return null;
+  if (o !== "Rodrigo") return o;
+  const m = mitadRodrigo(acc);
+  return f >= (m === "Aitana" ? F_AITANA : F_ILAN) ? m : "Rodrigo";
+};
+const ejecDeCuenta = acc => ejecCuentaEn(acc, localToday());
+// tareas nuevas nunca van con Rodrigo: antes del 3 dic van con Berny; después, la mitad de Ilan queda sin asignar hasta el 7
+const reemplazoNuevo = o => o !== "Rodrigo" ? o : localToday() < F_AITANA ? "Berny" : null;
+const TIPOS_FACTURA = new Set(["fac_sol", "fac_emi"]);
 const ownerOf = t => {
   const d = t.d;
-  // una tarea ya asignada se queda con quien la tiene
+  // una tarea ya asignada se queda con quien la tiene: Aitana e Ilan empiezan en limpio, sin nada que haya dejado Rodrigo
   if (d && d.owner && (t.fixedOwner || ejecValido(d.owner))) return d.owner;
-  const o = t.fixedOwner || ejecDeCuenta(t.acc) || null;
-  return o ? reemplazo(o) : null;
+  // tareas nuevas de la mitad de Ilan del 3 al 6 de diciembre: se quedan sin asignar (no le llegan acumuladas el 7)
+  if (d && d.sinAsignar) return null;
+  if (TIPOS_FACTURA.has(t.tipo) && !(t.fixedOwner && t.fixedOwner !== "Rodrigo")) return poolFactura(t.key, t.asig || localToday());
+  const fo = t.fixedOwner && t.fixedOwner !== "Rodrigo" ? t.fixedOwner : null;
+  // si la tarea es de antes de que empezaran Aitana o Ilan, no se les pasa
+  const o = fo || ejecCuentaEn(t.acc, t.asig && t.asig < localToday() ? t.asig : localToday()) || (t.fixedOwner === "Rodrigo" ? "Rodrigo" : null);
+  return o ? reemplazoNuevo(o) : null;
 };
+// reestructura: tareas abiertas de Rodrigo asignadas desde el 18 de noviembre en Atención a cliente →
+// seguimientos y recordatorios se eliminan; factura, soporte y reintentos pasan a Berny. Las anteriores se quedan con Rodrigo.
+const TIPOS_ATENCION = new Set(["seg8", "seg10", "seg15", "rec", "fac_sol", "fac_emi", "ticket", "reint"]);
+let reestructuraHecha = false;
+async function reestructuraRodrigo() {
+  if (reestructuraHecha || !db || !Object.keys(todoDocs).length) return;
+  reestructuraHecha = true;
+  let cambios = 0;
+  for (const [k, d] of Object.entries(todoDocs)) {
+    if (d.owner !== "Rodrigo" || d.done || d.eliminada || !TIPOS_ATENCION.has(d.tipo)) continue;
+    const f = creadaDe(d); if (!f || f < F_CORTE_RODRIGO) continue;
+    const doc = ["seg8", "seg10", "seg15", "rec"].includes(d.tipo)
+      ? { ...d, eliminada:true, eliminadaAt:hoyMx(), eliminadaPor:"reestructura: tarea de Rodrigo" }
+      : { ...d, owner:"Berny", reasignado:"reestructura: Rodrigo → Berny" };
+    todoDocs = { ...todoDocs, [k]:doc }; cambios++;
+    try { await db.collection("todo").doc(k).set(doc); } catch (_) {}
+  }
+  if (cambios) render();
+}
 let ticketsMovidos = false;
 async function moverTicketsDeRodrigo() {
   if (ticketsMovidos || !db || !Object.keys(todoDocs).length) return;
@@ -2828,7 +2881,7 @@ async function moverTicketsDeRodrigo() {
   render();
 }
 async function todoAssign(tasks) {
-  moverTicketsDeRodrigo();
+  moverTicketsDeRodrigo(); reestructuraRodrigo();
   if (!db || todoAssigning) return;
   const needAcc = tasks.filter(t => t.acc && !t.fixedOwner && !ejecDeCuenta(t.acc));
   const needDoc = tasks.filter(t => !todoDocs[t.key]);
@@ -2852,6 +2905,14 @@ async function todoAssign(tasks) {
   }
   // 2) crear el registro de cada tarea nueva con el ejecutivo de su cuenta
   for (const t of needDoc) {
+    // la mitad de clientes de Rodrigo que va con Ilan queda sin asignar hasta el 7 de diciembre
+    if (!ownerOf(t) && (ejecDeCuenta(t.acc) === "Rodrigo" || t.fixedOwner === "Rodrigo") && localToday() >= F_AITANA) {
+      const doc = { owner:null, sinAsignar:true, tipo:t.tipo, acc:t.acc || null, creada:hoyMx(), ...(t.asig ? { asig:t.asig } : {}), done:false,
+        snap:{ grupo:t.grupo, head:String(t.head || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim(), line:"", empresa:t.a.empresa || "", email:t.a.email || "", tel:t.a.tel || "", wa:t.a.wa || "" } };
+      todoDocs = { ...todoDocs, [t.key]:doc };
+      try { await db.collection("todo").doc(t.key).set(doc); } catch (_) {}
+      continue;
+    }
     const owner = ownerOf(t) || pick();
     if (!owner) continue;
     const txt = h => String(h || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
@@ -2917,7 +2978,7 @@ function asignacionTicket(iso) {
 // tareas que ya no aparecen en la lista de hoy (p. ej. pasó la ventana del seguimiento) pero nadie marcó como hechas
 function tareasHuerfanas(tasks) {
   const live = new Set(tasks.map(t => t.key));
-  return Object.entries(todoDocs).filter(([k, d]) => !d.done && !live.has(k) && TODO_PERSISTE.has(d.tipo) && creadaDe(d) < laboralTipo(d.tipo, localToday())).map(([k, d]) => {
+  return Object.entries(todoDocs).filter(([k, d]) => !d.done && !d.eliminada && !live.has(k) && TODO_PERSISTE.has(d.tipo) && creadaDe(d) < laboralTipo(d.tipo, localToday())).map(([k, d]) => {
     const sn = d.snap || {};
     return { key:k, acc:d.acc || null, tipoVista:d.tipo === "seg10" ? "seg8" : d.tipo, grupo:(d.tipo === "cancel6" ? "Cancelaciones" : sn.grupo) || "Seguimiento", tipo:d.tipo, d, huerfana:true,
       a:{ empresa:sn.empresa || "", email:sn.email || "", tel:sn.tel || "", wa:sn.wa || "" }, head:esc(sn.head || "Tarea pendiente"), lines:sn.line ? [esc(sn.line)] : [] };
@@ -3111,11 +3172,18 @@ function telOwnerDeCuenta(acc) {
   return null;
 }
 const soporteOwner = (o, c) => (o && NO_ASIGNAR.has(o) && !(c && c.resuelto)) ? reemplazo(o) : o;
+// dueño de un ticket que pidió persona: hasta el 2 dic el ejecutivo de la cuenta; desde el 3 dic se reparte parejo (Berny y Aitana; desde el 7 también Ilan)
+function duenoSoporte(o, c, ph, convId) {
+  const d = convId && todoDocs["tk:" + convId]; if (d && d.owner) return d.owner;
+  const asig = asignacionTicket(c.pide_at || c.hasta);
+  if (asig >= F_AITANA) return poolSoporte(ph + "|" + (c.pide_at || c.hasta || ""), asig);
+  return soporteOwner(o === "Aitana" || o === "Ilan" ? "Berny" : o, c);
+}
 function ticketDueno(c, ph) {
   const o = tkOwner(ph);
   const mot = c ? [...(c.motivos || [])] : [];
   const humano = !!c && (mot.includes("cancelar") || (c.pide_humano != null ? c.pide_humano : c.equipo));
-  const owner = !c ? null : mot.includes("comprar_mas") ? "Moy" : humano ? soporteOwner(o.owner, c) : "Bot";
+  const owner = !c ? null : mot.includes("comprar_mas") ? "Moy" : humano ? duenoSoporte(o.owner, c, ph) : "Bot";
   return { ...o, owner, humano, motivoDueno:!c ? "" : mot.includes("comprar_mas") ? "quiere comprar más" : mot.includes("cancelar") ? "quiere cancelar" : humano ? "pidió hablar con una persona" : "" };
 }
 function renderTickets() {
@@ -3132,7 +3200,7 @@ function renderTickets() {
     const c = tkCls[t.id] || null; const o = tkOwner(t.ph); const mot = c ? [...c.motivos] : []; if (porTel[t.ph] > 1) mot.push("reincidentes");
     // dueño: Moy si quiere comprar más · ejecutivo si pide humano o quiere cancelar · si no, el Bot
     const humano = !!c && (mot.includes("cancelar") || (c.pide_humano != null ? c.pide_humano : c.equipo));
-    const owner = !c ? null : mot.includes("comprar_mas") ? "Moy" : humano ? soporteOwner(o.owner, c) : "Bot";
+    const owner = !c ? null : mot.includes("comprar_mas") ? "Moy" : humano ? duenoSoporte(o.owner, c, t.ph, t.id) : "Bot";
     return { ...t, c, ...o, mot, humano, owner, motivoDueno:!c ? "" : mot.includes("comprar_mas") ? "quiere comprar más" : mot.includes("cancelar") ? "quiere cancelar" : humano ? "pidió hablar con una persona" : "" };
   })
     .filter(t => !q || `${t.nombre} ${t.empresa} ${t.ph}`.toLowerCase().includes(q));
