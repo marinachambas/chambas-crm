@@ -49,9 +49,17 @@
     try {
       const j = await api(`/api/db?cols=${encodeURIComponent(names.join(","))}&since=${encodeURIComponent(JSON.stringify(since))}`);
       names.forEach(n => { const x = j[n]; if (!x || x.same) return; cols[n].ver = x.ver; cols[n].docs = x.docs || {}; cols[n].listeners.forEach(l => { try { l.cb(snap(n)); } catch (e) { console.error(e); } }); });
-    } catch (e) { names.forEach(n => cols[n].listeners.forEach(l => l.err && l.err(e))); }
+      fallos = 0;
+    } catch (e) {
+      // error pasajero: se reintenta pronto y, al volver, se vuelve a leer todo (así desaparece el aviso)
+      fallos++;
+      names.forEach(n => { cols[n].ver = null; });
+      if (fallos >= 3) names.forEach(n => cols[n].listeners.forEach(l => l.err && l.err(e)));
+      throw e;
+    }
   }
-  const schedule = (ms = 50) => { clearTimeout(timer); timer = setTimeout(async () => { await poll(); schedule(15000); }, ms); };
+  let fallos = 0;
+  const schedule = (ms = 50) => { clearTimeout(timer); timer = setTimeout(async () => { try { await poll(); schedule(30000); } catch (_) { schedule(Math.min(30000, 3000 * fallos)); } }, ms); };
   const ensure = n => cols[n] || (cols[n] = { ver:null, docs:{}, listeners:new Set() });
   const db = {
     collection(name) {
