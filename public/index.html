@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 2.0 · ChambasAI</title>
+<title>Growth 2.2 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -262,6 +262,11 @@ tr.daytoday td{background:var(--hover)}
 .ldr{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:5rem 0 6rem}
 .ldr-pct{font-size:34px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--text)}
 .ldr-msg{font-size:14px;color:var(--text-2)}
+.pf{margin:8px 0 4px;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px;background:var(--bg-soft)}
+.pf-r{display:grid;grid-template-columns:150px 1fr;gap:10px;padding:4px 0;border-bottom:1px dashed var(--line)}
+.pf-r:last-child{border-bottom:0}
+.pf-r span{color:var(--text-2)}
+@media (max-width:640px){.pf-r{grid-template-columns:1fr;gap:0}}
 .tk-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px}
 .tk-dates input{font:inherit;font-size:13px;padding:3px 6px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--text)}
 .tk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:10px}
@@ -434,7 +439,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 2.0</h1>
+    <h1 id="app-name">Growth 2.2</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -2287,23 +2292,79 @@ async function enviarSolPauta() {
   try { await db.collection("pauta_req").doc(vid).set(req); toast("Enviada a Por pautar"); }
   catch (_) { const n = { ...pautaReq }; delete n[vid]; pautaReq = n; render(); toast("No se envió"); }
 }
+// ficha completa de cada vacante por pautar (para armar la pauta y la imagen)
+let fichas = {}, fichasKey = "";
+async function loadFichas(vids) {
+  vids = vids.filter(v => UUID_RE.test(v));
+  const key = vids.slice().sort().join(",");
+  if (!mcp || !vids.length || key === fichasKey) return;
+  fichasKey = key;
+  const q = `SELECT v.id::text vid, COALESCE(vs.title, v.name) titulo, COALESCE(NULLIF(v.work_formatted_address, ''), NULLIF(vs.direccion, ''), v.formatted_address) direccion, v.url_maps maps,
+  vs.sueldo_monto, vs.sueldo_frecuencia, vs.sueldo_calificador, vs.tipo_pago, v.salary, vs.bonos_y_comisiones, vs.frecuencia_bonos_y_comisiones,
+  vs.turno, to_char(vs.hora_entrada, 'HH24:MI') entrada, to_char(vs.hora_salida, 'HH24:MI') salida, vs.dias_trabajo_semana::text dias, vs.dias_descanso::text descanso, vs.horarios::text horarios, vs.modalidad,
+  vs.requisitos::text requisitos, vs.beneficios::text beneficios, vs.responsabilidades::text responsabilidades, vs.education_min, vs.descripcion_lugar, vs.notas_adicionales,
+  v.candidates_required vacantes, v.is_urgent urgente, jp.name puesto_cat
+FROM vacancy v LEFT JOIN vacancy_structured vs ON vs.vacancy_id = v.id::text LEFT JOIN job_position jp ON jp.id = v."jobPositionId"
+WHERE v.id IN (${vids.map(v => `'${v}'::uuid`).join(",")})`;
+  try {
+    const res = await mcp.callTool(SERVER, TOOL, { query:q, max_rows:500 }, { cache:{ staleTime:30 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
+    let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
+    if (Array.isArray(p)) { const n = { ...fichas }; p.forEach(x => { n[x.vid] = x; }); fichas = n; render(); }
+  } catch (_) { fichasKey = ""; }
+}
+const jlist = v => { if (Array.isArray(v)) return v; try { const x = JSON.parse(v || "[]"); return Array.isArray(x) ? x.map(y => typeof y === "string" ? y : (y && (y.nombre || y.name || y.descripcion)) || JSON.stringify(y)) : []; } catch (_) { return []; } };
+function datosFicha(r, f) {
+  f = f || {};
+  const monto = f.sueldo_monto != null ? Number(f.sueldo_monto) : null;
+  const sueldo = monto ? `${f.sueldo_calificador ? f.sueldo_calificador + " " : ""}$${monto.toLocaleString("es-MX")} ${f.sueldo_frecuencia || ""}${f.tipo_pago ? " " + f.tipo_pago : ""}`.trim() : (r.sueldo || "");
+  const bonos = f.bonos_y_comisiones || f.frecuencia_bonos_y_comisiones ? `${f.bonos_y_comisiones ? "$" + Number(f.bonos_y_comisiones).toLocaleString("es-MX") + " " : ""}${f.frecuencia_bonos_y_comisiones || ""}`.trim() : "";
+  const dias = jlist(f.dias), descanso = jlist(f.descanso);
+  const horario = [f.turno, f.entrada && f.salida ? `${f.entrada} a ${f.salida}` : "", dias.length ? (dias.length === 7 ? "Lunes a domingo" : dias.join(", ")) : "", descanso.length ? `descansa ${descanso.join(", ")}` : ""].filter(Boolean).join(" · ");
+  return { puesto:(f.titulo || r.vacante || "").trim(), categoria:f.puesto_cat || r.puesto || "", empresa:r.empresa, email:r.email, tel:r.tel, sueldo, bonos, direccion:f.direccion || "", maps:f.maps || "", horario, modalidad:f.modalidad || "",
+    requisitos:jlist(f.requisitos), beneficios:jlist(f.beneficios), responsabilidades:jlist(f.responsabilidades), escolaridad:f.education_min || "", lugar:f.descripcion_lugar || "", notas:f.notas_adicionales || "", vacantes:f.vacantes || "", urgente:esSiF(f.urgente) };
+}
+const esSiF = v => v === true || v === "true" || v === "t";
+function textoFicha(d, x) {
+  return [`PUESTO: ${d.puesto}`, d.categoria ? `Categoría: ${d.categoria}` : "", `Empresa: ${d.empresa}`, `Correo de la cuenta: ${d.email}`, d.tel ? `Teléfono: ${d.tel}` : "",
+    `Sueldo: ${d.sueldo || "sin sueldo"}`, d.bonos ? `Bonos: ${d.bonos}` : "", d.direccion ? `Dirección: ${d.direccion}` : "", d.maps ? `Mapa: ${d.maps}` : "",
+    d.horario ? `Horario: ${d.horario}` : "", d.modalidad ? `Modalidad: ${d.modalidad}` : "", d.vacantes ? `Vacantes: ${d.vacantes}${d.urgente ? " (urgente)" : ""}` : "",
+    d.escolaridad ? `Escolaridad mínima: ${d.escolaridad}` : "", d.requisitos.length ? `Requisitos: ${d.requisitos.join(", ")}` : "", d.beneficios.length ? `Prestaciones: ${d.beneficios.join(", ")}` : "",
+    d.responsabilidades.length ? `Actividades: ${d.responsabilidades.join(", ")}` : "", d.lugar ? `Sobre el lugar: ${d.lugar}` : "", d.notas ? `Notas: ${d.notas}` : "", x && x.motivo ? `Motivo de la pauta: ${x.motivo}` : ""].filter(Boolean).join("\n");
+}
 function renderPorPautar() {
   const q = query.trim().toLowerCase();
   const pend = Object.entries(pautaReq).filter(([, x]) => x.decision === "si" && x.estado === "pendiente").map(([vid, x]) => ({ vid, x, r:raw.find(v => v.id === vid) }))
     .filter(o => !q || (o.r && `${o.r.vacante} ${o.r.empresa}`.toLowerCase().includes(q)))
     .sort((a, b) => String(a.x.at).localeCompare(String(b.x.at)));
   const hechas = Object.entries(pautaReq).filter(([, x]) => x.decision === "si" && x.estado !== "pendiente").length;
-  const rowsH = pend.map(({ vid, x, r }) => r ? `<div class="todo-item">
+  loadFichas(pend.map(o => o.vid));
+  const rowsH = pend.map(({ vid, x, r }) => { if (!r) return `<div class="todo-item"><div class="todo-body"><b>Vacante ya no activa</b><div class="v-mail">Pedida por ${esc(x.por || "—")}</div></div><button class="end-btn" data-ppno="${esc(vid)}">Quitar</button></div>`;
+    const f = fichas[vid], d = datosFicha(r, f);
+    const fila = (l, v) => v ? `<div class="pf-r"><span>${l}</span><div>${v}</div></div>` : "";
+    return `<div class="todo-item">
       <span class="tl-btns">${waBtn(r)}${kapsoBtn(r.wa)}</span>
       <div class="todo-body">
-        <div><b>${esc(r.vacante)}</b> · ${esc(r.empresa)}</div>
-        <div class="v-mail">${emo(r.puesto)} ${esc(r.puesto || "Sin tipo de puesto")} · ${esc(r.estado)} · ${esc(r.sueldo || "sin sueldo")}</div>
+        <div><b>${esc(d.puesto)}</b> · ${esc(r.empresa)}${d.urgente ? ' <span class="tag red">Urgente</span>' : ""}</div>
+        <div class="v-mail">${emo(r.puesto)} ${esc(d.categoria || "Sin tipo de puesto")} · ${esc(r.estado)}</div>
+        <div class="pf">
+          ${fila("Correo de la cuenta", `${esc(r.email)}${r.tel ? " · " + esc(r.tel) : ""}`)}
+          ${fila("Sueldo", `<b>${esc(d.sueldo || "sin sueldo")}</b>${d.bonos ? ` · bonos: ${esc(d.bonos)}` : ""}`)}
+          ${fila("Dirección", d.direccion ? `${esc(d.direccion)}${d.maps ? ` · <a href="${esc(d.maps)}" target="_blank" rel="noopener">ver mapa</a>` : ""}` : (f ? '<span class="muted">sin dirección registrada</span>' : '<span class="muted">cargando…</span>'))}
+          ${fila("Horario", esc(d.horario))}
+          ${fila("Vacantes", d.vacantes ? esc(String(d.vacantes)) : "")}
+          ${fila("Escolaridad", esc(d.escolaridad))}
+          ${fila("Requisitos", esc(d.requisitos.join(" · ")))}
+          ${fila("Prestaciones", esc(d.beneficios.join(" · ")))}
+          ${fila("Actividades", esc(d.responsabilidades.join(" · ")))}
+          ${fila("Sobre el lugar", esc(d.lugar))}
+          ${fila("Notas", esc(d.notas))}
+        </div>
         <div class="v-mail"><b>${r.post}</b> postulados · <b>${r.real}</b> reales · <b>${r.asist}</b> asistencias · <b>${r.contr}</b> contratados · le quedan <b>${r.dias}</b> días</div>
         <div class="v-mail">Pedida por ${tag(x.por || "—", OWNER_COLOR[x.por] || "gray")} el ${esc(fmtShort(String(x.at).slice(0, 10)))}${x.origen === "seguimiento" ? " · desde Seguimiento" : ""}</div>
         ${x.motivo ? `<div class="queja-box" style="border-left-color:#2383e2;background:rgba(35,131,226,.06)"><b>Motivo:</b> ${esc(x.motivo)}</div>` : ""}
       </div>
-      <div class="pp-actions"><button class="btn-primary" data-ppok="${esc(vid)}">Pasar a Pauta</button><button class="end-btn" data-ppno="${esc(vid)}">No pautar</button></div>
-    </div>` : `<div class="todo-item"><div class="todo-body"><b>Vacante ya no activa</b><div class="v-mail">Pedida por ${esc(x.por || "—")}</div></div><button class="end-btn" data-ppno="${esc(vid)}">Quitar</button></div>`).join("");
+      <div class="pp-actions" style="flex-direction:column;align-items:stretch"><button class="btn-primary" data-ppok="${esc(vid)}">Pasar a Pauta</button><button class="end-btn" data-ppcopy="${esc(vid)}" title="Copia todos los datos para armar la pauta y la imagen">Copiar ficha</button><button class="end-btn" data-ppno="${esc(vid)}">No pautar</button></div>
+    </div>`; }).join("");
   return `<div class="todo-instr" style="margin-top:16px">Vacantes que Rodrigo y Berny pidieron pautar. Al picar <b>Pasar a Pauta</b> la vacante queda como pautada con fecha de hoy y aparece en la sección <b>Pauta</b>, donde puedes ajustar la fecha y la campaña.</div>
     ${rowsH || `<div class="state"><b>No hay vacantes por pautar</b>${hechas ? `${hechas} ya se resolvieron.` : ""}</div>`}`;
 }
@@ -3846,7 +3907,7 @@ async function initDb() {
     pautaDocs = next; loadPautaStats();
     if (!snap.metadata?.fromCache) { ready = true; clearTimeout(timer); dbNote = ""; }
     render();
-  }, err => { clearTimeout(timer); ready = true; dbNote = "No se pudieron leer las marcas de pauta."; render(); });
+  }, err => { clearTimeout(timer); ready = true; dbNote = "No se pudieron leer las marcas de pauta" + (err && err.message ? ` (${String(err.message).slice(0, 120)})` : "") + ". Se vuelve a intentar sola en unos segundos."; render(); });
 }
 
 document.addEventListener("click", e => {
@@ -3887,6 +3948,7 @@ document.addEventListener("click", e => {
   const fn_ = t.closest("[data-facnoemit]"); if (fn_) { const tk = todoTasks().find(x => x.key === fn_.dataset.facnoemit); if (tk) { setNoEmitida(tk.facWa, true); todoToggle(tk.key, true); } return; }
   const fe_ = t.closest("[data-facemit]"); if (fe_) { const tk = todoTasks().find(x => x.key === fe_.dataset.facemit); if (tk) { setEmitida(tk.facWa, true); todoToggle(tk.key, true); } return; }
   const pd_ = t.closest("[data-pdec]"); if (pd_) { const tk = todoTasks().find(x => x.key === pd_.dataset.key); if (tk) decidirPauta(tk, pd_.dataset.pdec === "si"); return; }
+  const pcp = t.closest("[data-ppcopy]"); if (pcp) { const vid = pcp.dataset.ppcopy, r = raw.find(v => v.id === vid); if (r) { const txt = textoFicha(datosFicha(r, fichas[vid]), pautaReq[vid]); (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast("Ficha copiada"), () => toast("No se pudo copiar")); } return; }
   const pok = t.closest("[data-ppok]"); if (pok) { resolverPauta(pok.dataset.ppok, true); return; }
   const pno = t.closest("[data-ppno]"); if (pno) { resolverPauta(pno.dataset.ppno, false); return; }
   const tm_ = t.closest("[data-todomacro]"); if (tm_) { todoMacro = tm_.dataset.todomacro; todoGrupo = ""; render(); return; }
