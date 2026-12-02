@@ -2778,7 +2778,7 @@ function todoTasks() {
     const mlbl = Object.fromEntries(TK_MOT.map(([k, l]) => [k, l.replace(/^[^\wÁÉÍÓÚáéíóúñÑ]+\s*/, "")]));
     const asigT = asignacionTicket(c.pide_at || c.hasta);
     if (asigT > hoy) return;
-    tasks.push({ key:`tk:${id}`, asig:asigT, acc:du.acc || ("tel:" + c.ph), fixedOwner:du.owner, grupo:"Soporte", tipo:"ticket", peso:espera || 0,
+    tasks.push({ key:`tk:${id}`, asig:asigT, acc:du.acc || ("tel:" + c.ph), fixedOwner:du.owner, grupo:"Soporte", tipo:"ticket", peso:espera || 0, motivoTxt:du.motivoDueno,
       a:{ empresa:du.empresa || (r && r.empresa) || "+" + c.ph, email:(r && r.email) || "", tel:(r && r.tel) || "+" + c.ph, wa:c.ph },
       head:`Atender ticket de <b>${esc(du.empresa || (r && r.empresa) || "+" + c.ph)}</b> · ${esc(du.motivoDueno)}`,
       lines:[`${(c.motivos || []).map(m => esc(mlbl[m] || m)).join(" · ")} · “${esc(c.resumen || "")}”`,
@@ -2871,7 +2871,7 @@ function todoTasks() {
   tasks.filter(t => t.tipo === "ticket" && !t.slack).forEach(t => {
     const x = slkPorConv[t.key.slice(3)] || slkPorTel[normPh(t.a.wa)]; if (!x) return;
     const nombre = x.empresa || x.cliente, viejo = t.a.empresa;
-    t.a = { ...t.a, empresa:nombre, email:t.a.email || x.email || "" };
+    t.a = { ...t.a, empresa:nombre, email:t.a.email || x.email || "" }; t.slkEmpresa = x.empresa || "";
     if (t.head) t.head = t.head.replace(`<b>${esc(viejo)}</b>`, `<b>${esc(nombre)}</b>${x.cliente && x.empresa ? ` · ${esc(x.cliente)}` : ""}`);
   });
   slkTk.filter(x => x.at >= limSlk).forEach(x => {
@@ -2884,10 +2884,17 @@ function todoTasks() {
     const owner = duenoSoporte(du.owner, { pide_at:x.at }, ph, x.conv) || "Berny";
     const base = x.conv ? `tk:${x.conv}` : `tks:${x.ticket}`;
     const r = raw.find(v => normPh(v.wa) === ph);
-    tasks.push({ key:keyReabre(base, x), conv:x.conv || "", asig, acc:du.acc || ("tel:" + ph), fixedOwner:owner, grupo:"Soporte", tipo:"ticket", peso:(Date.now() - new Date(x.at)) / 36e5, slack:true,
+    tasks.push({ key:keyReabre(base, x), conv:x.conv || "", asig, acc:du.acc || ("tel:" + ph), fixedOwner:owner, grupo:"Soporte", tipo:"ticket", peso:(Date.now() - new Date(x.at)) / 36e5, slack:true, motivoTxt:"pidió asistencia humana", slkEmpresa:x.empresa || "",
       a:{ empresa:x.empresa || du.empresa || (r && r.empresa) || x.cliente || "+" + ph, email:x.email || (r && r.email) || "", tel:(r && r.tel) || "+" + ph, wa:ph },
       head:`Atender ticket de <b>${esc(x.empresa || du.empresa || x.cliente || "+" + ph)}</b>${x.cliente && x.empresa ? ` · ${esc(x.cliente)}` : ""} · pidió asistencia humana`,
       lines:ctxLines(x) });
+  });
+  // encabezado de cada ticket: empresa del ticket de Slack + nombre del contacto de WhatsApp
+  tasks.filter(t => t.tipo === "ticket").forEach(t => {
+    const ph = normPh(t.a.wa), conv = t.conv || t.key.slice(3).split(":")[0];
+    const waName = ((tkRows.find(r => r.id === conv) || {}).nombre || (kapso[ph] || {}).name || "").trim();
+    const empresa = t.slkEmpresa || t.a.empresa || "+" + ph;
+    t.head = `Atender ticket de <b>${esc(empresa)}</b>${waName && waName.toLowerCase() !== String(empresa).toLowerCase() ? ` · <span class="muted">WhatsApp:</span> ${esc(waName)}` : ""}${t.motivoTxt ? ` · ${esc(t.motivoTxt)}` : ""}`;
   });
   const facTels = new Set(tasks.filter(t => t.tipo === "fac_emi").map(t => normPh(t.facWa || t.a.wa)).filter(Boolean));
   slkFac.filter(x => x.at >= limSlk).forEach(x => {
