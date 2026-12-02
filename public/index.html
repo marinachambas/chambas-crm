@@ -2231,9 +2231,17 @@ function progTareasCache() {
   const abiertas = allT.map(t => ({ ...t, d:todoDocs[t.key] })).filter(t => !(t.d && t.d.done)).concat(tareasHuerfanas(allT)).map(t => ({ ...t, owner:ownerOf(t), creada:t.d ? creadaDe(t.d) : "" }));
   _progT = { abiertas }; _progTAt = Date.now(); return _progT;
 }
+// quién tuvo tareas asignadas ese día (solo esas personas salen en el calendario)
+function asignadosEn(f) {
+  const out = new Set(), vivos = {};
+  progTareasCache().abiertas.forEach(t => { vivos[t.key] = t; if ((t.creada || localToday()) === f && t.owner) out.add(t.owner); });
+  Object.entries(todoDocs).forEach(([k, d]) => { if (d.eliminada || creadaDe(d) !== f) return; const o = d.done ? (d.doneOwner || d.owner) : ((vivos[k] && vivos[k].owner) || d.owner); if (o) out.add(o); });
+  return out;
+}
 function progResumenDia(f) {
   const { hechas, pend } = progDatos(f, f);
-  return PROG_PERSONAS.filter(o => activaEn(o, f)).map(o => { const h = hechas.filter(x => x.owner === o).length, p = pend.filter(x => x.owner === o).length; return { o, h, p, pct:h + p ? Math.round(h / (h + p) * 100) : null }; }).filter(x => x.pct != null)
+  const asig = asignadosEn(f);
+  return PROG_PERSONAS.filter(o => activaEn(o, f) && asig.has(o)).map(o => { const h = hechas.filter(x => x.owner === o).length, p = pend.filter(x => x.owner === o).length; return { o, h, p, pct:h + p ? Math.round(h / (h + p) * 100) : null }; }).filter(x => x.pct != null)
     .sort((a, b) => b.pct - a.pct || b.h - a.h);
 }
 function renderProgCalendario() {
@@ -2255,7 +2263,7 @@ function renderProgCalendario() {
   }
   return `<div class="cal-nav"><button class="end-btn" data-progmes="${prevM}" ${prevM < TODO_LANZ.slice(0, 7) ? "disabled" : ""}>‹</button><b style="text-transform:capitalize">${esc(mesNombre)}</b><button class="end-btn" data-progmes="${nextM}" ${nextM > hoy.slice(0, 7) ? "disabled" : ""}>›</button></div>
     <div class="cal">${["L", "M", "M", "J", "V", "S", "D"].map(x => `<div class="cal-h">${x}</div>`).join("")}${celdas.join("")}</div>
-    <div class="foot">Cada día muestra a cada persona con su % de cumplimiento de ese día (tareas hechas ese día ÷ hechas + pendientes al cierre del día), de mayor a menor · 🏆 el que más hizo · 🟢 80% o más · 🟡 50–79% · 🔴 menos de 50% · empieza el 12 de noviembre, cuando se lanzó el To-do · sábados y domingos quedan vacíos · pica un día para ver el detalle</div>`;
+    <div class="foot">Cada día muestra solo a quien tuvo tareas asignadas ese día, con su % de cumplimiento de ese día (tareas hechas ese día ÷ hechas + pendientes al cierre del día), de mayor a menor · 🏆 el que más hizo · 🟢 80% o más · 🟡 50–79% · 🔴 menos de 50% · empieza el 12 de noviembre, cuando se lanzó el To-do · sábados y domingos quedan vacíos · pica un día para ver el detalle</div>`;
 }
 const PROG_PERSONAS = ["Rodrigo", "Berny", "Moy", "Ilan", "Aitana"];
 const EQUIPO_SOPORTE = ["Ilan", "Aitana"]; // ya listos en To-do, Progreso, Tiempo de respuesta y Actividad; todavía sin tareas asignadas
