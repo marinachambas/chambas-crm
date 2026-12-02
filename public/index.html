@@ -2303,7 +2303,8 @@ async function loadFichas(vids) {
   vs.sueldo_monto, vs.sueldo_frecuencia, vs.sueldo_calificador, vs.tipo_pago, v.salary, vs.bonos_y_comisiones, vs.frecuencia_bonos_y_comisiones,
   vs.turno, to_char(vs.hora_entrada, 'HH24:MI') entrada, to_char(vs.hora_salida, 'HH24:MI') salida, vs.dias_trabajo_semana::text dias, vs.dias_descanso::text descanso, vs.horarios::text horarios, vs.modalidad,
   vs.requisitos::text requisitos, vs.beneficios::text beneficios, vs.responsabilidades::text responsabilidades, vs.education_min, vs.descripcion_lugar, vs.notas_adicionales,
-  v.candidates_required vacantes, v.is_urgent urgente, jp.name puesto_cat
+  v.candidates_required vacantes, v.is_urgent urgente, jp.name puesto_cat,
+  (SELECT sl.short_url FROM vacancy_short_link sl WHERE sl."vacancyId" = v.id ORDER BY sl.created_at DESC LIMIT 1) link
 FROM vacancy v LEFT JOIN vacancy_structured vs ON vs.vacancy_id = v.id::text LEFT JOIN job_position jp ON jp.id = v."jobPositionId"
 WHERE v.id IN (${vids.map(v => `'${v}'::uuid`).join(",")})`;
   try {
@@ -2321,11 +2322,12 @@ function datosFicha(r, f) {
   const dias = jlist(f.dias), descanso = jlist(f.descanso);
   const horario = [f.turno, f.entrada && f.salida ? `${f.entrada} a ${f.salida}` : "", dias.length ? (dias.length === 7 ? "Lunes a domingo" : dias.join(", ")) : "", descanso.length ? `descansa ${descanso.join(", ")}` : ""].filter(Boolean).join(" · ");
   return { puesto:(f.titulo || r.vacante || "").trim(), categoria:f.puesto_cat || r.puesto || "", empresa:r.empresa, email:r.email, tel:r.tel, sueldo, bonos, direccion:f.direccion || "", maps:f.maps || "", horario, modalidad:f.modalidad || "",
-    requisitos:jlist(f.requisitos), beneficios:jlist(f.beneficios), responsabilidades:jlist(f.responsabilidades), escolaridad:f.education_min || "", lugar:f.descripcion_lugar || "", notas:f.notas_adicionales || "", vacantes:f.vacantes || "", urgente:esSiF(f.urgente) };
+    requisitos:jlist(f.requisitos), beneficios:jlist(f.beneficios), responsabilidades:jlist(f.responsabilidades), escolaridad:f.education_min || "", lugar:f.descripcion_lugar || "", notas:f.notas_adicionales || "", vacantes:f.vacantes || "", urgente:esSiF(f.urgente),
+    link:f.link || (r.id ? `https://mis.chambas.ai/aplicar/${r.id}/externo` : "") };
 }
 const esSiF = v => v === true || v === "true" || v === "t";
 function textoFicha(d, x) {
-  return [`PUESTO: ${d.puesto}`, d.categoria ? `Categoría: ${d.categoria}` : "", `Empresa: ${d.empresa}`, `Correo de la cuenta: ${d.email}`, d.tel ? `Teléfono: ${d.tel}` : "",
+  return [`PUESTO: ${d.puesto}`, d.categoria ? `Categoría: ${d.categoria}` : "", `Empresa: ${d.empresa}`, `Correo de la cuenta: ${d.email}`, d.tel ? `Teléfono: ${d.tel}` : "", d.link ? `Link de postulación: ${d.link}` : "",
     `Sueldo: ${d.sueldo || "sin sueldo"}`, d.bonos ? `Bonos: ${d.bonos}` : "", d.direccion ? `Dirección: ${d.direccion}` : "", d.maps ? `Mapa: ${d.maps}` : "",
     d.horario ? `Horario: ${d.horario}` : "", d.modalidad ? `Modalidad: ${d.modalidad}` : "", d.vacantes ? `Vacantes: ${d.vacantes}${d.urgente ? " (urgente)" : ""}` : "",
     d.escolaridad ? `Escolaridad mínima: ${d.escolaridad}` : "", d.requisitos.length ? `Requisitos: ${d.requisitos.join(", ")}` : "", d.beneficios.length ? `Prestaciones: ${d.beneficios.join(", ")}` : "",
@@ -2348,6 +2350,7 @@ function renderPorPautar() {
         <div class="v-mail">${emo(r.puesto)} ${esc(d.categoria || "Sin tipo de puesto")} · ${esc(r.estado)}</div>
         <div class="pf">
           ${fila("Correo de la cuenta", `${esc(r.email)}${r.tel ? " · " + esc(r.tel) : ""}`)}
+          ${fila("Link de postulación", d.link ? `<a href="${esc(d.link)}" target="_blank" rel="noopener">${esc(d.link)}</a> · <button class="linkbtn small" data-copylink="${esc(d.link)}">Copiar</button>` : "")}
           ${fila("Sueldo", `<b>${esc(d.sueldo || "sin sueldo")}</b>${d.bonos ? ` · bonos: ${esc(d.bonos)}` : ""}`)}
           ${fila("Dirección", d.direccion ? `${esc(d.direccion)}${d.maps ? ` · <a href="${esc(d.maps)}" target="_blank" rel="noopener">ver mapa</a>` : ""}` : (f ? '<span class="muted">sin dirección registrada</span>' : '<span class="muted">cargando…</span>'))}
           ${fila("Horario", esc(d.horario))}
@@ -3948,6 +3951,7 @@ document.addEventListener("click", e => {
   const fn_ = t.closest("[data-facnoemit]"); if (fn_) { const tk = todoTasks().find(x => x.key === fn_.dataset.facnoemit); if (tk) { setNoEmitida(tk.facWa, true); todoToggle(tk.key, true); } return; }
   const fe_ = t.closest("[data-facemit]"); if (fe_) { const tk = todoTasks().find(x => x.key === fe_.dataset.facemit); if (tk) { setEmitida(tk.facWa, true); todoToggle(tk.key, true); } return; }
   const pd_ = t.closest("[data-pdec]"); if (pd_) { const tk = todoTasks().find(x => x.key === pd_.dataset.key); if (tk) decidirPauta(tk, pd_.dataset.pdec === "si"); return; }
+  const cpl = t.closest("[data-copylink]"); if (cpl) { (navigator.clipboard ? navigator.clipboard.writeText(cpl.dataset.copylink) : Promise.reject()).then(() => toast("Link copiado"), () => toast("No se pudo copiar")); return; }
   const pcp = t.closest("[data-ppcopy]"); if (pcp) { const vid = pcp.dataset.ppcopy, r = raw.find(v => v.id === vid); if (r) { const txt = textoFicha(datosFicha(r, fichas[vid]), pautaReq[vid]); (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast("Ficha copiada"), () => toast("No se pudo copiar")); } return; }
   const pok = t.closest("[data-ppok]"); if (pok) { resolverPauta(pok.dataset.ppok, true); return; }
   const pno = t.closest("[data-ppno]"); if (pno) { resolverPauta(pno.dataset.ppno, false); return; }
