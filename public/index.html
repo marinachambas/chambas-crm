@@ -3383,6 +3383,14 @@ function fechaHoja(a, Y, M) {
   if (typeof a === "string" && /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(a.trim())) { const [dd, mm, yy] = a.trim().split("/"); return `${yy.length === 2 ? "20" + yy : yy}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`; }
   return null;
 }
+// día del mes de una fecha de la hoja (número de serie de Excel o texto día/mes/año)
+function diaHoja(a) {
+  if (typeof a === "number" && a > 20000) return new Date(Math.round((a - 25569) * 864e5)).getUTCDate();
+  if (a instanceof Date) return a.getDate();
+  const m = typeof a === "string" && a.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (m) { const dd = Number(m[1]); return dd >= 1 && dd <= 31 ? dd : null; }
+  return null;
+}
 let sheetVentas = [];
 function parseVentas(wb, XLSX, Y, M) {
   const norm = s => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
@@ -3430,8 +3438,12 @@ async function loadSheet(fresh = false) {
       const a = r[cF], cli = r[cC];
       if (a && typeof a === "string" && /pendientes mes pasado|cohort|cr[eé]ditos/i.test(a)) break;
       if (!cli || !a) continue;
-      const d = fechaHoja(a, Y, M);
-      if (!d || d.slice(0, 7) !== `${Y}-${String(M).padStart(2, "0")}`) continue;
+      // la pestaña de renovaciones del mes trae la fecha del último pago (normalmente del mes pasado):
+      // la renovación cae este mes el mismo día. Se toma solo el día y se pasa al mes actual.
+      const dia = diaHoja(a);
+      if (!dia) continue;
+      const ultimo = new Date(Y, M, 0).getDate();
+      const d = `${Y}-${String(M).padStart(2, "0")}-${String(Math.min(dia, ultimo)).padStart(2, "0")}`;
       const est = String(r[cE] || "").toUpperCase().trim();
       out.push({ fila:i + 1, d, cliente:String(cli).trim(), monto:num(r[cM]), metodo:normMetodo(r[cMet]), estatus:est, comentario:r[cCom] == null ? "" : String(r[cCom]) });
     }
@@ -3469,7 +3481,10 @@ function metodoDe(email) {
 function sheetToRenov(d0, d1) {
   // Renovado = pestaña del mes (tipo de pago "Renovación" o "Upsell"); pendientes y cancelaciones = pestaña de renovaciones
   const cobros = sheetVentas.filter(v => v.d >= d0 && v.d < d1 && /renovaci|upsell/i.test(v.tipo)).map((v, i) => ({ fila:"v" + i, d:v.d, cliente:v.cliente, monto:v.monto, metodo:v.metodo, tipoPago:v.tipo, estatus:"PAGADO", comentario:"" }));
-  const lista = (sheetRows || []).filter(x => x.d >= d0 && x.d < d1 && x.estatus !== "PAGADO");
+  // si ya aparece su renovación en la pestaña del mes, no se cuenta también como pendiente (una por cada cobro del mismo correo)
+  const yaCobrado = {}; cobros.forEach(v => { const k = v.cliente.toLowerCase(); yaCobrado[k] = (yaCobrado[k] || 0) + 1; });
+  (sheetRows || []).filter(x => x.d >= d0 && x.d < d1 && x.estatus === "PAGADO").forEach(x => { const k = x.cliente.toLowerCase(); if (yaCobrado[k]) yaCobrado[k]--; });
+  const lista = (sheetRows || []).filter(x => x.d >= d0 && x.d < d1 && x.estatus !== "PAGADO").filter(x => { const k = x.cliente.toLowerCase(); if (x.estatus !== "NO RENUEVA" && yaCobrado[k] > 0) { yaCobrado[k]--; return false; } return true; });
   return [...cobros, ...lista].map(x => {
     const mail = x.cliente.toLowerCase();
     const r = raw.find(v => (v.email || "").toLowerCase() === mail);
