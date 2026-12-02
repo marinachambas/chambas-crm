@@ -301,7 +301,7 @@ tr.daytoday td{background:var(--hover)}
 .prog-days{display:flex;gap:6px;align-items:flex-end;height:58px;margin:14px 0 10px;padding-top:4px}
 .pd{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}
 .pd-bar{width:100%;max-width:22px;border-radius:3px 3px 0 0;min-height:2px}
-.prog-days.mes{gap:2px}.prog-days.mes .pd-l{font-size:9px}
+.prog-days.mes{gap:2px;overflow:hidden}.prog-days.mes .pd{min-width:0;flex:1 1 0}.prog-days.mes .pd-l{font-size:8px;overflow:hidden;max-width:100%;text-align:center}
 .cal-nav{display:flex;align-items:center;gap:12px;margin-top:16px}
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-top:10px}
 .cal-h{font-size:12px;color:var(--muted);text-align:center;padding:2px 0}
@@ -2208,6 +2208,7 @@ async function resolverPauta(vid, pautar) {
 
 let progMode = "hoy", progDia = "", progMes = "";
 // a partir de qué día sale cada persona en Progreso
+const TODO_LANZ = "2026-11-12"; // el To-do se lanzó este día: el calendario empieza aquí
 const PERSONA_DESDE = { Aitana:"2026-12-03", Ilan:"2026-12-07" };
 const activaEn = (o, f) => !PERSONA_DESDE[o] || f >= PERSONA_DESDE[o];
 const addDias = (f, n) => ymd(new Date(new Date(f + "T12:00:00").getTime() + n * 864e5));
@@ -2247,13 +2248,13 @@ function renderProgCalendario() {
   for (let i = 0; i < offset; i++) celdas.push('<div class="cal-c vacio"></div>');
   for (let d = 1; d <= nDias; d++) {
     const f = `${progMes}-${String(d).padStart(2, "0")}`;
-    const futuro = f > hoy, finde = !esDiaHab(f);
+    const futuro = f > hoy || f < TODO_LANZ, finde = !esDiaHab(f);
     const filas = futuro || finde ? [] : progResumenDia(f);
     celdas.push(`<button class="cal-c${f === hoy ? " hoy" : ""}${finde ? " finde" : ""}" ${futuro || finde ? "disabled" : `data-progdia="${f}"`}><div class="cal-n">${d}</div>${filas.map((x, i) => `<div class="cal-r"><span>${emoji(x, i)} ${esc(x.o)}</span><b>${x.pct}%</b></div>`).join("")}</button>`);
   }
-  return `<div class="cal-nav"><button class="end-btn" data-progmes="${prevM}">‹</button><b style="text-transform:capitalize">${esc(mesNombre)}</b><button class="end-btn" data-progmes="${nextM}" ${nextM > hoy.slice(0, 7) ? "disabled" : ""}>›</button></div>
+  return `<div class="cal-nav"><button class="end-btn" data-progmes="${prevM}" ${prevM < TODO_LANZ.slice(0, 7) ? "disabled" : ""}>‹</button><b style="text-transform:capitalize">${esc(mesNombre)}</b><button class="end-btn" data-progmes="${nextM}" ${nextM > hoy.slice(0, 7) ? "disabled" : ""}>›</button></div>
     <div class="cal">${["L", "M", "M", "J", "V", "S", "D"].map(x => `<div class="cal-h">${x}</div>`).join("")}${celdas.join("")}</div>
-    <div class="foot">Cada día muestra a cada persona con su % de cumplimiento de ese día (tareas hechas ese día ÷ hechas + pendientes al cierre del día), de mayor a menor · 🏆 el que más hizo · 🟢 80% o más · 🟡 50–79% · 🔴 menos de 50% · sábados y domingos quedan vacíos · pica un día para ver el detalle</div>`;
+    <div class="foot">Cada día muestra a cada persona con su % de cumplimiento de ese día (tareas hechas ese día ÷ hechas + pendientes al cierre del día), de mayor a menor · 🏆 el que más hizo · 🟢 80% o más · 🟡 50–79% · 🔴 menos de 50% · empieza el 12 de noviembre, cuando se lanzó el To-do · sábados y domingos quedan vacíos · pica un día para ver el detalle</div>`;
 }
 const PROG_PERSONAS = ["Rodrigo", "Berny", "Moy", "Ilan", "Aitana"];
 const EQUIPO_SOPORTE = ["Ilan", "Aitana"]; // ya listos en To-do, Progreso, Tiempo de respuesta y Actividad; todavía sin tareas asignadas
@@ -2278,7 +2279,7 @@ function renderProgreso() {
   const unDia = ini === fin, abierto = fin >= hoy;
   const { hechas, pend } = progDatos(ini, fin);
   const nDias = Math.round((new Date(fin + "T12:00:00") - new Date(ini + "T12:00:00")) / 864e5) + 1;
-  const dias = unDia ? [] : Array.from({ length:nDias }, (_, i) => addDias(ini, i));
+  const dias = unDia ? [] : Array.from({ length:nDias }, (_, i) => addDias(ini, i)).filter(dd => nDias <= 7 || esDiaHab(dd));
   const masDias3 = d => ymd(new Date(new Date(d + "T12:00:00").getTime() + 3 * 864e5));
   const ventasUp = sheetVentas.filter(v => /upsell/i.test(v.tipo) && v.d >= ini && v.d <= fin);
   const card = o => {
