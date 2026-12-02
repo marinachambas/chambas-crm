@@ -307,7 +307,7 @@ tr.daytoday td{background:var(--hover)}
 .cal-h{font-size:12px;color:var(--muted);text-align:center;padding:2px 0}
 .cal-c{min-height:96px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:6px;text-align:left;display:flex;flex-direction:column;gap:2px;cursor:pointer;font:inherit;color:inherit}
 .cal-c:hover:not([disabled]){border-color:#2383e2;background:rgba(35,131,226,.04)}
-.cal-c[disabled]{opacity:.45;cursor:default}.cal-c.vacio{border:none;background:none}
+.cal-c[disabled]{opacity:.45;cursor:default}.cal-c.finde[disabled]{opacity:.6}.cal-c.vacio{border:none;background:none}
 .cal-c.finde{background:var(--hover)}.cal-c.hoy{border-color:#2383e2;box-shadow:inset 0 0 0 1px #2383e2}
 .cal-n{font-size:12px;font-weight:600;color:var(--muted)}
 .cal-r{display:flex;justify-content:space-between;gap:4px;font-size:12px;white-space:nowrap}.cal-r span{overflow:hidden;text-overflow:ellipsis}
@@ -2248,12 +2248,12 @@ function renderProgCalendario() {
   for (let d = 1; d <= nDias; d++) {
     const f = `${progMes}-${String(d).padStart(2, "0")}`;
     const futuro = f > hoy, finde = !esDiaHab(f);
-    const filas = futuro ? [] : progResumenDia(f);
-    celdas.push(`<button class="cal-c${f === hoy ? " hoy" : ""}${finde ? " finde" : ""}" ${futuro ? "disabled" : `data-progdia="${f}"`}><div class="cal-n">${d}</div>${filas.map((x, i) => `<div class="cal-r"><span>${emoji(x, i)} ${esc(x.o)}</span><b>${x.pct}%</b></div>`).join("")}</button>`);
+    const filas = futuro || finde ? [] : progResumenDia(f);
+    celdas.push(`<button class="cal-c${f === hoy ? " hoy" : ""}${finde ? " finde" : ""}" ${futuro || finde ? "disabled" : `data-progdia="${f}"`}><div class="cal-n">${d}</div>${filas.map((x, i) => `<div class="cal-r"><span>${emoji(x, i)} ${esc(x.o)}</span><b>${x.pct}%</b></div>`).join("")}</button>`);
   }
   return `<div class="cal-nav"><button class="end-btn" data-progmes="${prevM}">‹</button><b style="text-transform:capitalize">${esc(mesNombre)}</b><button class="end-btn" data-progmes="${nextM}" ${nextM > hoy.slice(0, 7) ? "disabled" : ""}>›</button></div>
     <div class="cal">${["L", "M", "M", "J", "V", "S", "D"].map(x => `<div class="cal-h">${x}</div>`).join("")}${celdas.join("")}</div>
-    <div class="foot">Cada día muestra a cada persona con su % de cumplimiento de ese día (tareas hechas ese día ÷ hechas + pendientes al cierre del día), de mayor a menor · 🏆 el que más hizo · 🟢 80% o más · 🟡 50–79% · 🔴 menos de 50% · pica un día para ver el detalle</div>`;
+    <div class="foot">Cada día muestra a cada persona con su % de cumplimiento de ese día (tareas hechas ese día ÷ hechas + pendientes al cierre del día), de mayor a menor · 🏆 el que más hizo · 🟢 80% o más · 🟡 50–79% · 🔴 menos de 50% · sábados y domingos quedan vacíos · pica un día para ver el detalle</div>`;
 }
 const PROG_PERSONAS = ["Rodrigo", "Berny", "Moy", "Ilan", "Aitana"];
 const EQUIPO_SOPORTE = ["Ilan", "Aitana"]; // ya listos en To-do, Progreso, Tiempo de respuesta y Actividad; todavía sin tareas asignadas
