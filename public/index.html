@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 2.6 · ChambasAI</title>
+<title>Growth 2.7 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -301,6 +301,16 @@ tr.daytoday td{background:var(--hover)}
 .prog-days{display:flex;gap:6px;align-items:flex-end;height:58px;margin:14px 0 10px;padding-top:4px}
 .pd{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%}
 .pd-bar{width:100%;max-width:22px;border-radius:3px 3px 0 0;min-height:2px}
+.prog-days.mes{gap:2px}.prog-days.mes .pd-l{font-size:9px}
+.cal-nav{display:flex;align-items:center;gap:12px;margin-top:16px}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-top:10px}
+.cal-h{font-size:12px;color:var(--muted);text-align:center;padding:2px 0}
+.cal-c{min-height:96px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:6px;text-align:left;display:flex;flex-direction:column;gap:2px;cursor:pointer;font:inherit;color:inherit}
+.cal-c:hover:not([disabled]){border-color:#2383e2;background:rgba(35,131,226,.04)}
+.cal-c[disabled]{opacity:.45;cursor:default}.cal-c.vacio{border:none;background:none}
+.cal-c.finde{background:var(--hover)}.cal-c.hoy{border-color:#2383e2;box-shadow:inset 0 0 0 1px #2383e2}
+.cal-n{font-size:12px;font-weight:600;color:var(--muted)}
+.cal-r{display:flex;justify-content:space-between;gap:4px;font-size:12px;white-space:nowrap}.cal-r span{overflow:hidden;text-overflow:ellipsis}
 .pd-l{font-size:11px;color:var(--text-3);margin-top:3px}
 .pd.today .pd-l{color:var(--text);font-weight:600}
 .prog-mets{display:flex;flex-direction:column;gap:4px;font-size:13px}
@@ -451,7 +461,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 2.6</h1>
+    <h1 id="app-name">Growth 2.7</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -2196,7 +2206,55 @@ async function resolverPauta(vid, pautar) {
   } catch (_) { pautaReq = { ...pautaReq, [vid]:prev }; render(); toast("No se guardó"); }
 }
 
-let progWeek = 0;
+let progMode = "hoy", progDia = "", progMes = "";
+// a partir de qué día sale cada persona en Progreso
+const PERSONA_DESDE = { Aitana:"2026-12-03", Ilan:"2026-12-07" };
+const activaEn = (o, f) => !PERSONA_DESDE[o] || f >= PERSONA_DESDE[o];
+const addDias = (f, n) => ymd(new Date(new Date(f + "T12:00:00").getTime() + n * 864e5));
+// hechas y pendientes de un periodo: pendientes = las que seguían abiertas al cierre del último día (si el periodo incluye hoy, las pendientes de hoy)
+function progDatos(ini, fin) {
+  const hoy = localToday();
+  const hechas = Object.entries(todoDocs).filter(([, d]) => d.done && d.doneAt && d.doneAt.slice(0, 10) >= ini && d.doneAt.slice(0, 10) <= fin).map(([k, d]) => ({ k, d, owner:d.doneOwner || d.owner }));
+  const allT = progTareasCache();
+  let pend;
+  if (fin >= hoy) pend = allT.abiertas.filter(visibleHoy);
+  else pend = allT.abiertas.filter(t => (t.creada || hoy) <= fin)
+    .concat(Object.entries(todoDocs).filter(([, d]) => d.done && d.doneAt && d.doneAt.slice(0, 10) > fin && creadaDe(d) && creadaDe(d) <= fin).map(([k, d]) => ({ key:k, d, owner:d.doneOwner || d.owner })));
+  return { hechas, pend };
+}
+let _progT = null, _progTAt = 0;
+function progTareasCache() {
+  if (_progT && Date.now() - _progTAt < 3000) return _progT;
+  const allT = todoTasks();
+  const abiertas = allT.map(t => ({ ...t, d:todoDocs[t.key] })).filter(t => !(t.d && t.d.done)).concat(tareasHuerfanas(allT)).map(t => ({ ...t, owner:ownerOf(t), creada:t.d ? creadaDe(t.d) : "" }));
+  _progT = { abiertas }; _progTAt = Date.now(); return _progT;
+}
+function progResumenDia(f) {
+  const { hechas, pend } = progDatos(f, f);
+  return PROG_PERSONAS.filter(o => activaEn(o, f)).map(o => { const h = hechas.filter(x => x.owner === o).length, p = pend.filter(x => x.owner === o).length; return { o, h, p, pct:h + p ? Math.round(h / (h + p) * 100) : null }; }).filter(x => x.pct != null)
+    .sort((a, b) => b.pct - a.pct || b.h - a.h);
+}
+function renderProgCalendario() {
+  const hoy = localToday();
+  if (!progMes) progMes = hoy.slice(0, 7);
+  const [Y, M] = progMes.split("-").map(Number);
+  const primero = `${progMes}-01`, nDias = new Date(Y, M, 0).getDate();
+  const offset = (new Date(primero + "T12:00:00").getDay() + 6) % 7;
+  const mesNombre = new Date(primero + "T12:00:00").toLocaleDateString("es-MX", { month:"long", year:"numeric" });
+  const prevM = ymd(new Date(Y, M - 2, 1, 12)).slice(0, 7), nextM = ymd(new Date(Y, M, 1, 12)).slice(0, 7);
+  const emoji = (x, i) => i === 0 && x.pct > 0 ? "🏆" : x.pct >= 80 ? "🟢" : x.pct >= 50 ? "🟡" : "🔴";
+  const celdas = [];
+  for (let i = 0; i < offset; i++) celdas.push('<div class="cal-c vacio"></div>');
+  for (let d = 1; d <= nDias; d++) {
+    const f = `${progMes}-${String(d).padStart(2, "0")}`;
+    const futuro = f > hoy, finde = !esDiaHab(f);
+    const filas = futuro ? [] : progResumenDia(f);
+    celdas.push(`<button class="cal-c${f === hoy ? " hoy" : ""}${finde ? " finde" : ""}" ${futuro ? "disabled" : `data-progdia="${f}"`}><div class="cal-n">${d}</div>${filas.map((x, i) => `<div class="cal-r"><span>${emoji(x, i)} ${esc(x.o)}</span><b>${x.pct}%</b></div>`).join("")}</button>`);
+  }
+  return `<div class="cal-nav"><button class="end-btn" data-progmes="${prevM}">‹</button><b style="text-transform:capitalize">${esc(mesNombre)}</b><button class="end-btn" data-progmes="${nextM}" ${nextM > hoy.slice(0, 7) ? "disabled" : ""}>›</button></div>
+    <div class="cal">${["L", "M", "M", "J", "V", "S", "D"].map(x => `<div class="cal-h">${x}</div>`).join("")}${celdas.join("")}</div>
+    <div class="foot">Cada día muestra a cada persona con su % de cumplimiento de ese día (tareas hechas ese día ÷ hechas + pendientes al cierre del día), de mayor a menor · 🏆 el que más hizo · 🟢 80% o más · 🟡 50–79% · 🔴 menos de 50% · pica un día para ver el detalle</div>`;
+}
 const PROG_PERSONAS = ["Rodrigo", "Berny", "Moy", "Ilan", "Aitana"];
 const EQUIPO_SOPORTE = ["Ilan", "Aitana"]; // ya listos en To-do, Progreso, Tiempo de respuesta y Actividad; todavía sin tareas asignadas
 const PROG_RB = [
@@ -2209,13 +2267,18 @@ function renderProgreso() {
   loadPubsAcc(); if (sheetState === "idle") loadSheet();
   const hoy = localToday();
   const lun = lunesDe(hoy);
-  const ini = ymd(new Date(new Date(lun + "T12:00:00").getTime() - progWeek * 7 * 864e5));
-  const fin = ymd(new Date(new Date(ini + "T12:00:00").getTime() + 6 * 864e5));
-  const enSemana = d => d && d.slice(0, 10) >= ini && d.slice(0, 10) <= fin;
-  const hechas = Object.entries(todoDocs).filter(([, d]) => d.done && enSemana(d.doneAt)).map(([k, d]) => ({ k, d, owner:d.doneOwner || d.owner }));
-  const allT = todoTasks();
-  const pend = progWeek === 0 ? allT.map(t => ({ ...t, d:todoDocs[t.key] })).filter(t => !(t.d && t.d.done)).concat(tareasHuerfanas(allT)).filter(visibleHoy).map(t => ({ ...t, owner:ownerOf(t) })) : [];
-  const dias = Array.from({ length:7 }, (_, i) => ymd(new Date(new Date(ini + "T12:00:00").getTime() + i * 864e5)));
+  const modos = [["hoy", "Hoy"], ["sem", "Esta semana"], ["mes", "Este mes"], ["hist", "Histórico"]];
+  const tabsP = `<div class="seg2">${modos.map(([k, l]) => `<button aria-pressed="${progMode === k || (progMode === "dia" && k === "hist")}" data-progm="${k}">${l}</button>`).join("")}</div>`;
+  if (progMode === "hist") return `<div class="prog-head">${tabsP}<div class="muted small">Pica un día para ver el detalle de cada persona</div></div>${renderProgCalendario()}`;
+  let ini, fin;
+  if (progMode === "hoy") { ini = fin = hoy; }
+  else if (progMode === "dia") { ini = fin = progDia || hoy; }
+  else if (progMode === "mes") { ini = hoy.slice(0, 8) + "01"; const [Y, M] = hoy.split("-").map(Number); fin = `${hoy.slice(0, 8)}${String(new Date(Y, M, 0).getDate()).padStart(2, "0")}`; }
+  else { ini = lun; fin = addDias(lun, 6); }
+  const unDia = ini === fin, abierto = fin >= hoy;
+  const { hechas, pend } = progDatos(ini, fin);
+  const nDias = Math.round((new Date(fin + "T12:00:00") - new Date(ini + "T12:00:00")) / 864e5) + 1;
+  const dias = unDia ? [] : Array.from({ length:nDias }, (_, i) => addDias(ini, i));
   const masDias3 = d => ymd(new Date(new Date(d + "T12:00:00").getTime() + 3 * 864e5));
   const ventasUp = sheetVentas.filter(v => /upsell/i.test(v.tipo) && v.d >= ini && v.d <= fin);
   const card = o => {
@@ -2249,6 +2312,7 @@ function renderProgreso() {
       ];
     }
     const maxDia = Math.max(1, ...dias.map(dd => h.filter(x => x.d.doneAt.slice(0, 10) === dd).length));
+    const DL = ["D", "L", "M", "M", "J", "V", "S"], etiqueta = dd => nDias > 7 ? String(Number(dd.slice(8))) : DL[new Date(dd + "T12:00:00").getDay()];
     const R = 46, C = 2 * Math.PI * R;
     // a tiempo = hecha el mismo día en que se le asignó · con atraso = días después
     const conFecha = h.filter(x => x.d.creada);
@@ -2263,19 +2327,20 @@ function renderProgreso() {
     return `<div class="prog-card">
       <div class="prog-top">
         <svg viewBox="0 0 110 110" class="prog-ring" aria-hidden="true"><circle cx="55" cy="55" r="${R}" fill="none" stroke="var(--hover-strong)" stroke-width="10"/><circle cx="55" cy="55" r="${R}" fill="none" stroke="${col}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct / 100)}" transform="rotate(-90 55 55)"/><text x="55" y="61" text-anchor="middle" font-size="22" font-weight="700" fill="currentColor">${pct}%</text></svg>
-        <div><div class="prog-name">${tag(o, OWNER_COLOR[o] || "gray")}</div><div class="prog-big"><b>${h.length}</b> ${h.length === 1 ? "tarea hecha" : "tareas hechas"}</div><div class="muted small">${progWeek === 0 ? `${p.length} ${p.length === 1 ? "pendiente" : "pendientes"} · ${total} en total` : "semana cerrada"}</div>
+        <div><div class="prog-name">${tag(o, OWNER_COLOR[o] || "gray")}</div><div class="prog-big"><b>${h.length}</b> ${h.length === 1 ? "tarea hecha" : "tareas hechas"}</div><div class="muted small">${p.length} ${p.length === 1 ? "pendiente" : "pendientes"}${abierto ? "" : unDia ? " al cierre del día" : " al cierre del periodo"} · ${total} en total</div>
         ${pct >= 100 && total ? '<div class="small good">🏆 ¡Todo al día!</div>' : pct >= 80 ? '<div class="small good">🔥 ¡Vas muy bien!</div>' : ""}</div>
       </div>
       ${puntual}
-      <div class="prog-days">${dias.map((dd, i) => { const n = h.filter(x => x.d.doneAt.slice(0, 10) === dd).length; return `<div class="pd${dd === hoy ? " today" : ""}" title="${n} el ${esc(fmtShort(dd))}"><div class="pd-bar" style="height:${n / maxDia * 40}px;background:${col}"></div><div class="pd-l">${DIAS[i][0]}</div></div>`; }).join("")}</div>
+      ${dias.length ? `<div class="prog-days${nDias > 7 ? " mes" : ""}">${dias.map(dd => { const n = h.filter(x => x.d.doneAt.slice(0, 10) === dd).length; return `<div class="pd${dd === hoy ? " today" : ""}" title="${n} el ${esc(fmtShort(dd))}"><div class="pd-bar" style="height:${n / maxDia * 40}px;background:${col}"></div><div class="pd-l">${etiqueta(dd)}</div></div>`; }).join("")}</div>` : '<div style="height:12px"></div>'}
       <div class="prog-mets">${mets.map(([l, v, sub]) => `<div class="pm${v ? "" : " zero-m"}"><span>${l}${sub ? `<div class="small muted">${esc(sub)}</div>` : ""}</span><b>${v}</b></div>`).join("")}</div>
     </div>`;
   };
   const team = hechas.length, teamTot = team + pend.length;
-  return `<div class="prog-head"><div class="seg2"><button aria-pressed="${progWeek === 0}" data-progw="0">Esta semana</button><button aria-pressed="${progWeek === 1}" data-progw="1">Semana pasada</button></div>
-      <div class="muted small">${esc(fmtShort(ini))} – ${esc(fmtShort(fin))} · equipo: <b>${team}</b> tareas hechas${progWeek === 0 && teamTot ? ` · ${Math.round(team / teamTot * 100)}% de cumplimiento` : ""}</div></div>
-    <div class="prog-grid">${PROG_PERSONAS.map(card).join("")}</div>
-    <div class="foot">% de cumplimiento = tareas hechas en la semana ÷ (hechas + pendientes de hoy) · semana de lunes a domingo · “el día asignado” = la marcaron como hecha el mismo día en que les apareció; “con atraso” = la marcaron uno o más días hábiles después · lo que aparece sábado o domingo cuenta como asignado el lunes · “clientes contactados” cuenta cada cliente una vez · “cuentas $2,500 que publicaron” = cuentas sin publicar que el ejecutivo marcó como contactadas y publicaron una vacante en los 3 días siguientes · “upsells vendidos” = filas con tipo de pago “Upsell” en la pestaña del mes de la hoja Revenue</div>`;
+  const fechaTxt = unDia ? new Date(ini + "T12:00:00").toLocaleDateString("es-MX", { weekday:"long", day:"numeric", month:"long" }) : `${fmtShort(ini)} – ${fmtShort(fin)}`;
+  return `<div class="prog-head">${tabsP}
+      <div class="muted small">${progMode === "dia" ? '<button class="linkbtn small" data-progm="hist">‹ Volver al calendario</button> · ' : ""}<span style="text-transform:capitalize">${esc(fechaTxt)}</span> · equipo: <b>${team}</b> tareas hechas${teamTot ? ` · ${Math.round(team / teamTot * 100)}% de cumplimiento` : ""}</div></div>
+    <div class="prog-grid">${PROG_PERSONAS.filter(o => activaEn(o, fin)).map(card).join("")}</div>
+    <div class="foot">% de cumplimiento = tareas hechas en el periodo ÷ (hechas + pendientes; si el periodo ya cerró, las que seguían pendientes al cierre) · semana de lunes a domingo · Aitana sale a partir del 3 de diciembre e Ilan a partir del 7 · “el día asignado” = la marcaron como hecha el mismo día en que les apareció; “con atraso” = la marcaron uno o más días hábiles después · lo que aparece sábado o domingo cuenta como asignado el lunes · “clientes contactados” cuenta cada cliente una vez · “cuentas $2,500 que publicaron” = cuentas sin publicar que el ejecutivo marcó como contactadas y publicaron una vacante en los 3 días siguientes · “upsells vendidos” = filas con tipo de pago “Upsell” en la pestaña del mes de la hoja Revenue</div>`;
 }
 let solPauta = null;
 function pintarSolPauta() {
@@ -4146,7 +4211,9 @@ document.addEventListener("click", e => {
   if (t.closest("[data-cohretry]")) { loadCoh(true); return; }
   const cm_ = t.closest("[data-copymsg]"); if (cm_) { const tk = todoTasks().find(x => x.key === cm_.dataset.copymsg); if (tk && tk.msg) { const txt = tk.msg(ownerOf({ ...tk, d:todoDocs[tk.key] }) || "tu ejecutivo"); (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast("Mensaje copiado"), () => toast("No se pudo copiar")); } return; }
   const ts_ = t.closest("[data-todosub]"); if (ts_) { todoSub = ts_.dataset.todosub; render(); return; }
-  const pw_ = t.closest("[data-progw]"); if (pw_) { progWeek = Number(pw_.dataset.progw); render(); return; }
+  const pm_ = t.closest("[data-progm]"); if (pm_) { progMode = pm_.dataset.progm; render(); return; }
+  const pdy_ = t.closest("[data-progdia]"); if (pdy_) { progDia = pdy_.dataset.progdia; progMode = "dia"; render(); try { window.scrollTo(0, 0); } catch (_) {} return; }
+  const pms_ = t.closest("[data-progmes]"); if (pms_) { progMes = pms_.dataset.progmes; render(); return; }
   const tv_ = t.closest("[data-todoview]"); if (tv_) { todoView = tv_.dataset.todoview; render(); return; }
   const fn_ = t.closest("[data-facnoemit]"); if (fn_) { const tk = todoTasks().find(x => x.key === fn_.dataset.facnoemit); if (tk) { setNoEmitida(tk.facWa, true); todoToggle(tk.key, true); } return; }
   const fe_ = t.closest("[data-facemit]"); if (fe_) { const tk = todoTasks().find(x => x.key === fe_.dataset.facemit); if (tk) { setEmitida(tk.facWa, true); todoToggle(tk.key, true); } return; }
