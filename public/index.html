@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 2.5.1 · ChambasAI</title>
+<title>Growth 2.5 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -446,7 +446,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 2.5.1</h1>
+    <h1 id="app-name">Growth 2.5</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -2878,7 +2878,7 @@ function renderTodo(mode = "hoy") {
   const chips = [["all", mode === "atr" ? "Atrasadas" : "Pendientes", open.length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])]
     .map(([id, l, n]) => `<button class="rchip${todoFilter === id ? " on" : ""}" data-todof="${esc(id)}">${OWNER_COLOR[id] ? `<span class="dot ${OWNER_COLOR[id]}"></span>` : ""}${l} <b>${n}</b></button>`).join("");
   // al elegir a una persona, solo se ven las pestañas donde tiene tareas
-  const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter) || todoFilter === "done"; // en Hechas y por persona solo se ven las categorías con tareas
+  const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter);
   const cuenta = g => show.filter(t => t.grupo === g).length;
   const selCol = OWNER_COLOR[todoFilter] || "gray";
   const macrosVis = porPersona ? TODO_MACROS.filter(m => m[1].some(g => cuenta(g))) : TODO_MACROS;
