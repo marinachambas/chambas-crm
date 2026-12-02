@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 2.9 · ChambasAI</title>
+<title>Growth 3.0 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -462,7 +462,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 2.9</h1>
+    <h1 id="app-name">Growth 3.0</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -2587,7 +2587,9 @@ let todoDocs = {}, todoFilter = "all", todoGrupo = "Cuentas $2,500";
 const TODO_MACROS = [
   ["Vacantes", ["Cuentas $2,500", "Sin postulaciones", "Decisión de pauta", "Retro candidatos", "Contrataciones"]],
   ["Revenue", ["Cancelaciones", "Pagos fallidos", "Upsells", "Reactivaciones"]],
-  ["Atención a cliente", ["Seguimiento", "Factura", "Soporte", "Recordatorios", "Reintentos"]],
+  ["Atención a cliente", ["Seguimiento", "Recordatorios", "Reintentos"]],
+  ["Soporte", ["Soporte"]],
+  ["Facturación", ["Factura"]],
 ];
 const TODO_GRUPOS = TODO_MACROS.flatMap(m => m[1]);
 const macroDe = g => (TODO_MACROS.find(m => m[1].includes(g)) || TODO_MACROS[0])[0];
@@ -3147,7 +3149,7 @@ function renderTodo(mode = "hoy") {
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
   return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>
     <div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>
-    <div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>
+    ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
     ${subHtml}${diagC}
     ${!db ? `<div class="note">En esta vista no se pueden guardar tareas.</div>` : ""}
     ${html || `<div class="state"><b>${todoFilter === "done" ? "Todavía no hay tareas hechas" : "No hay tareas pendientes"}</b></div>`}
@@ -3811,7 +3813,7 @@ async function loadFallidos(fresh = false) {
 // ---------- Notificaciones: seguimiento de tickets de soporte marcados con "+" ----------
 let segK = {}, segKBusy = false, segKAt = 0, notifFiltro = "abiertos", segKVistoMarcado = false, notifPersona = "all";
 const segKAbiertos = () => Object.entries(segK).filter(([, x]) => x && x.estado !== "resuelto");
-const SEG_MACROS = new Set(["Revenue", "Atención a cliente"]);
+const SEG_MACROS = new Set(["Revenue", "Atención a cliente", "Soporte", "Facturación"]);
 // Conversación de Kapso de una tarea: los tickets traen su id; las demás tareas de Revenue y Atención a cliente usan la conversación más reciente de su WhatsApp
 function segConvId(t) {
   if (!t || !SEG_MACROS.has(macroDe(t.grupo))) return "";
@@ -3917,8 +3919,8 @@ function renderNotif() {
         <button class="end-btn" data-segdel="${esc(x.id)}">Dejar de seguir</button></div>
     </div>`; }).join("");
   const nA = segKAbiertos().length, nR = Object.keys(segK).length - nA;
-  return `${ptabs}<div class="todo-instr" style="margin-top:10px">Conversaciones que alguien marcó con <b>+ Seguir</b> en el To-do (Revenue o Atención a cliente) o en Soporte. Cada persona ve las suyas en su pestaña. Cada 5 minutos se revisan en Kapso y se resume lo que ha pasado desde que intervino una persona del equipo. ${segKBusy ? '<span class="muted">Revisando conversaciones…</span>' : `<button class="linkbtn small" data-segall>Revisar todas ahora</button>`}</div>
-    ${cards || `<div class="state"><b>${notifFiltro === "abiertos" ? "No hay conversaciones en seguimiento" : "No hay seguimientos resueltos"}</b>${notifFiltro === "abiertos" ? "Pica + Seguir en una tarea de To-do › Revenue o Atención a cliente para seguirla aquí." : ""}</div>`}`;
+  return `${ptabs}<div class="todo-instr" style="margin-top:10px">Conversaciones que alguien marcó con <b>+ Seguir</b> en el To-do (Revenue, Atención a cliente, Soporte o Facturación) o en la pestaña Soporte. Cada persona ve las suyas en su pestaña. Cada 5 minutos se revisan en Kapso y se resume lo que ha pasado desde que intervino una persona del equipo. ${segKBusy ? '<span class="muted">Revisando conversaciones…</span>' : `<button class="linkbtn small" data-segall>Revisar todas ahora</button>`}</div>
+    ${cards || `<div class="state"><b>${notifFiltro === "abiertos" ? "No hay conversaciones en seguimiento" : "No hay seguimientos resueltos"}</b>${notifFiltro === "abiertos" ? "Pica + Seguir en una tarea de To-do › Revenue, Atención a cliente, Soporte o Facturación para seguirla aquí." : ""}</div>`}`;
 }
 
 // ---------- To-do › Kapso: bloc de sugerencias y cambios al bot ----------
