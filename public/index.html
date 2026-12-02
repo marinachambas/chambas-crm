@@ -4458,6 +4458,8 @@ document.addEventListener("focusout", e => {
 document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.dataset?.campana) e.target.blur(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") { if (popEl) closePop(); else if (openId) closePanel(); } });
 setInterval(renderUpdated, 60000);
+// #tickets-soporte: revisar el canal cada 10 minutos mientras la página está abierta
+setInterval(() => { if (mcp && slkTkState !== "loading") loadSlackTickets(true); }, 10 * 60 * 1000);
 window.addEventListener("hashchange", () => { actOn = location.hash === "#actividad"; render(); });
 document.addEventListener("change", e => {
   const kh = e.target && e.target.dataset && e.target.dataset.knhecho;
