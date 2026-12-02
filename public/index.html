@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 2.5 · ChambasAI</title>
+<title>Growth 2.6 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -451,7 +451,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 2.5</h1>
+    <h1 id="app-name">Growth 2.6</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -2901,7 +2901,7 @@ function renderTodo(mode = "hoy") {
   const item = t => {
     const a = t.a, d = t.d, isDone = d && d.done;
     return `<div class="todo-item${isDone ? " done" : ""}">
-      ${t.tipo === "ticket" ? (segK[t.key.slice(3)] ? `<button class="plus-btn on" data-segplus="${esc(t.key)}" title="Ver en Notificaciones">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="${esc(t.key)}" title="Dar seguimiento a esta conversación en Notificaciones">+ Seguir</button>`) : ""}
+      ${(() => { const cid = segConvId(t); return cid ? (segK[cid] ? `<button class="plus-btn on" data-segplus="${esc(t.key)}" title="Ver en Notificaciones">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="${esc(t.key)}" title="Dar seguimiento a esta conversación en Notificaciones">+ Seguir</button>`) : ""; })()}
       ${t.tipo === "pdec" || t.tipo === "rec" ? "" : `<label class="todo-check"><input type="checkbox" data-todochk="${esc(t.key)}" ${isDone ? "checked" : ""} ${d && db ? "" : "disabled"} aria-label="Marcar como hecha"></label>`}
       <span class="tl-btns">${a.wa ? `<a class="wa-btn" href="https://wa.me/${esc(a.wa)}${t.msg ? "?text=" + encodeURIComponent(t.msg(t.owner || "tu ejecutivo")) : ""}" target="_blank" rel="noopener" title="${t.msg ? "Abrir WhatsApp con el mensaje escrito" : "Escribirle por WhatsApp"}">${WA_ICON}</a>` : ""}${kapsoBtn(a.wa)}</span>
       <div class="todo-body">
@@ -3580,19 +3580,30 @@ async function loadFallidos(fresh = false) {
 }
 
 // ---------- Notificaciones: seguimiento de tickets de soporte marcados con "+" ----------
-let segK = {}, segKBusy = false, segKAt = 0, notifFiltro = "abiertos", segKVistoMarcado = false;
+let segK = {}, segKBusy = false, segKAt = 0, notifFiltro = "abiertos", segKVistoMarcado = false, notifPersona = "all";
 const segKAbiertos = () => Object.entries(segK).filter(([, x]) => x && x.estado !== "resuelto");
+const SEG_MACROS = new Set(["Revenue", "Atención a cliente"]);
+// Conversación de Kapso de una tarea: los tickets traen su id; las demás tareas de Revenue y Atención a cliente usan la conversación más reciente de su WhatsApp
+function segConvId(t) {
+  if (!t || !SEG_MACROS.has(macroDe(t.grupo))) return "";
+  if (t.tipo === "ticket") return t.key.slice(3);
+  const k = t.a && t.a.wa && kapso[normPh(t.a.wa)];
+  if (!k || !(k.convs || []).length) return "";
+  return k.convs.slice().sort((x, y) => (y.at > x.at ? 1 : -1))[0].id;
+}
 async function seguirTicket(key) {
   if (!db) return;
-  const id = key.slice(3);
-  if (segK[id]) { section = "notif"; render(); return; }
   const tk = todoTasks().find(x => x.key === key);
+  const id = key.startsWith("tk:") ? key.slice(3) : segConvId(tk);
+  if (!id) { toast("Esta tarea no tiene conversación en Kapso"); return; }
+  if (segK[id]) { section = "notif"; render(); return; }
   const c = tkCls[id] || {};
   const tr = tkRows.find(x => x.id === id) || {};
   const du = c.ph ? ticketDueno(c, c.ph) : {};
   const a = (tk && tk.a) || { empresa:du.empresa || tr.nombre || (c.ph ? "+" + c.ph : ""), email:"", wa:c.ph || tr.ph || "" };
   const doc = { conv:id, ph:normPh(c.ph || a.wa || ""), empresa:a.empresa || "", email:a.email || "", owner:tk ? (ownerOf({ ...tk, d:todoDocs[tk.key] }) || "") : (du.owner && du.owner !== "Bot" ? du.owner : ""), por:localStorage_get("crm_autor") || "", at:hoyMx(), estado:"abierto",
-    motivo:(c.motivos || []).join(","), resumenTicket:c.resumen || "", resumen:"", hasta:"", visto:hoyMx() };
+    motivo:(c.motivos || []).join(","), resumenTicket:c.resumen || "", resumen:"", hasta:"", visto:hoyMx(),
+    macro:tk ? macroDe(tk.grupo) : "Atención a cliente", grupo:tk ? tk.grupo : "Soporte", tipo:tk ? tk.tipo : "ticket", tipoT:tk ? ((TODO_TIPOS[tk.tipo] || {}).titulo || "") : TODO_TIPOS.ticket.titulo };
   segK = { ...segK, [id]:doc }; render();
   try { await db.collection("seg_kapso").doc(id).set(doc); toast("En seguimiento: lo ves en Notificaciones"); } catch (_) { const n = { ...segK }; delete n[id]; segK = n; render(); toast("No se guardó"); return; }
   analizarSeg(id, true);
@@ -3651,13 +3662,19 @@ const fechaHora = iso => { if (!iso) return ""; const s = String(iso); if (/^\d{
 function renderNotif() {
   if (!segKVistoMarcado) { segKVistoMarcado = true; setTimeout(() => { Object.entries(segK).forEach(([id, x]) => { if (x.nuevos) guardarSeg(id, { nuevos:0, visto:hoyMx() }); }); }, 4000); }
   actualizarSeguimientos(false);
-  const todos = Object.entries(segK).map(([id, x]) => ({ id, ...x })).filter(x => x.estado !== "resuelto" ? notifFiltro === "abiertos" : notifFiltro === "resueltos")
+  const delFiltro = Object.entries(segK).map(([id, x]) => ({ id, ...x })).filter(x => x.estado !== "resuelto" ? notifFiltro === "abiertos" : notifFiltro === "resueltos");
+  const quienDe = x => x.owner || "Sin asignar";
+  const personas = [...TODO_FILTRO_PERSONAS, ...(delFiltro.some(x => !x.owner) ? ["Sin asignar"] : [])];
+  if (notifPersona !== "all" && !personas.includes(notifPersona)) notifPersona = "all";
+  const ptabs = `<div class="seg2 todo-gtabs sel-${notifPersona === "all" ? "gray" : (OWNER_COLOR[notifPersona] || "gray")}" style="margin-top:14px"><button aria-pressed="${notifPersona === "all"}" data-notifp="all">Todos<span class="n">${delFiltro.length}</span></button>${personas.map(n => `<button aria-pressed="${notifPersona === n}" data-notifp="${esc(n)}">${esc(n)}<span class="n">${delFiltro.filter(x => quienDe(x) === n).length}</span></button>`).join("")}</div>`;
+  const todos = delFiltro.filter(x => notifPersona === "all" || quienDe(x) === notifPersona)
     .sort((a, b) => (b.ultimoDe === "cliente") - (a.ultimoDe === "cliente") || String(b.hasta || b.at).localeCompare(String(a.hasta || a.at)));
   const est = { esperando_equipo:["Le toca al equipo", "red"], esperando_cliente:["Esperando al cliente", "gray"], resuelto:["Parece resuelto", "green"] };
   const cards = todos.map(x => { const [el, ec] = est[x.estadoIA] || ["Revisando…", "gray"]; return `<div class="todo-item notif-card${x.nuevos ? " nuevo" : ""}">
       <span class="tl-btns">${x.ph ? `<a class="wa-btn" href="https://wa.me/${esc(x.ph)}" target="_blank" rel="noopener" title="WhatsApp">${WA_ICON}</a>` : ""}<a class="kapso-btn" href="https://inbox.kapso.ai/projects/${KAPSO_PROJECT}?conversation_id=${encodeURIComponent(x.id)}" target="_blank" rel="noopener" title="Abrir en Kapso">${KAPSO_ICON}</a></span>
       <div class="todo-body">
         <div><b>${esc(x.empresa || (x.ph ? "+" + x.ph : "Cliente"))}</b> ${tag(el, ec)}${x.nuevos ? ` <span class="nbadge">${x.nuevos} ${x.nuevos === 1 ? "mensaje nuevo" : "mensajes nuevos"}</span>` : ""}</div>
+        <div style="margin-top:3px">${tag(x.macro || "Atención a cliente", "gray")} ${tag(x.grupo || "Soporte", "gray")} <span class="small">${esc(x.tipoT || TODO_TIPOS.ticket.titulo)}</span></div>
         <div class="v-mail">${esc(x.email || "")}${x.ph ? " · +" + esc(x.ph) : ""} · siguiendo desde ${esc(fechaHora(x.at))}${x.por ? ` · marcado por ${esc(x.por)}` : ""}</div>
         ${x.resumenTicket ? `<div class="v-mail">Ticket: “${esc(x.resumenTicket)}”</div>` : ""}
         <div class="queja-box" style="border-left-color:#2383e2;background:rgba(35,131,226,.06)">${x.resumen ? `<b>${x.humanoAt ? `Desde que intervino una persona (${esc(fechaHora(x.humanoAt))})` : "Todavía no interviene una persona"}:</b> ${esc(x.resumen)}${x.siguiente ? `<div style="margin-top:4px"><b>Siguiente paso:</b> ${esc(x.siguiente)}</div>` : ""}` : '<span class="muted">Leyendo la conversación en Kapso…</span>'}</div>
@@ -3670,8 +3687,8 @@ function renderNotif() {
         <button class="end-btn" data-segdel="${esc(x.id)}">Dejar de seguir</button></div>
     </div>`; }).join("");
   const nA = segKAbiertos().length, nR = Object.keys(segK).length - nA;
-  return `<div class="todo-instr" style="margin-top:16px">Conversaciones de soporte que alguien marcó con <b>+</b> en el To-do. Cada 5 minutos se revisan en Kapso y se resume lo que ha pasado desde que intervino una persona del equipo. ${segKBusy ? '<span class="muted">Revisando conversaciones…</span>' : `<button class="linkbtn small" data-segall>Revisar todas ahora</button>`}</div>
-    ${cards || `<div class="state"><b>${notifFiltro === "abiertos" ? "No hay conversaciones en seguimiento" : "No hay seguimientos resueltos"}</b>${notifFiltro === "abiertos" ? "Pica + en una tarea de To-do › Atención a cliente › Soporte para seguirla aquí." : ""}</div>`}`;
+  return `${ptabs}<div class="todo-instr" style="margin-top:10px">Conversaciones que alguien marcó con <b>+ Seguir</b> en el To-do (Revenue o Atención a cliente) o en Soporte. Cada persona ve las suyas en su pestaña. Cada 5 minutos se revisan en Kapso y se resume lo que ha pasado desde que intervino una persona del equipo. ${segKBusy ? '<span class="muted">Revisando conversaciones…</span>' : `<button class="linkbtn small" data-segall>Revisar todas ahora</button>`}</div>
+    ${cards || `<div class="state"><b>${notifFiltro === "abiertos" ? "No hay conversaciones en seguimiento" : "No hay seguimientos resueltos"}</b>${notifFiltro === "abiertos" ? "Pica + Seguir en una tarea de To-do › Revenue o Atención a cliente para seguirla aquí." : ""}</div>`}`;
 }
 
 // ---------- To-do › Kapso: bloc de sugerencias y cambios al bot ----------
@@ -4177,6 +4194,7 @@ document.addEventListener("click", e => {
   const sgd = t.closest("[data-segdel]"); if (sgd) { dejarDeSeguir(sgd.dataset.segdel); return; }
   if (t.closest("[data-segall]")) { actualizarSeguimientos(true); return; }
   const nf_ = t.closest("[data-notiff]"); if (nf_) { notifFiltro = nf_.dataset.notiff; render(); return; }
+  const np_ = t.closest("[data-notifp]"); if (np_) { notifPersona = np_.dataset.notifp; render(); return; }
   const rtr_ = t.closest("[data-rtr]"); if (rtr_) { rtRange = rtr_.dataset.rtr; render(); return; }
   const tkr_ = t.closest("[data-tkr]"); if (tkr_) { tkRange = tkr_.dataset.tkr; tkFiltro = null; render(); return; }
   const tkf_ = t.closest("[data-tkf]"); if (tkf_) { tkFiltro = tkFiltro === tkf_.dataset.tkf || tkf_.dataset.tkf === "noop" ? null : tkf_.dataset.tkf; render(); return; }
