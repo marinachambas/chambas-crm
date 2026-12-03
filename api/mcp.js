@@ -58,6 +58,7 @@ module.exports = requireAuth(async (req, res) => {
     } else payload = await callTool(url, hdr, tool, args);
   }
   else if (server === "Slack" && tool === "slack_search_public") payload = await searchChannel(args);
+  else if (server === "Slack" && tool === "slack_read_channel") payload = await searchChannel({ query:`in:<#${String(args.channel_id || "").replace(/[^A-Z0-9]/g, "")}>`, after:args.oldest });
   else if (server === "Google Drive" && tool === "download_file_content") {
     const allowedId = process.env.REVENUE_SHEET_ID || "1rzLd59jFMvJgFbDYyaTTnYhOTLYHbeIm8xGx-6btLm4";
     if (args.fileId !== allowedId) return send(res, 403, { error:"archivo_no_permitido" });
