@@ -1260,6 +1260,61 @@ function renderSoporte() {
 let cancelPages = 0;
 const SLACK_SERVER = "Slack", SLACK_CHANNEL = "C08DP2PPUAJ", CANCEL_DAYS = 90;
 let cancels = [], cancelByPay = {}, cancelByEmail = {}, cancelState = "idle", cancelErr = "";
+// carga todo lo que necesita el To-do (también se usa en segundo plano para las alertas de Slack)
+function cargarTodo() {
+  if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals();
+}
+// ---------- Alertas del To-do en Slack (canal configurado en Vercel: SLACK_TODO_CHANNEL) ----------
+// · Resumen en la mañana (después de las 9, lunes a viernes) para cada persona: sus tareas de hoy de Revenue y Atención a cliente, por tipo
+// · Alerta inmediata cuando se asigna una tarea nueva de Soporte, Facturación o Vambe, taggeando a quien le tocó
+const SLACK_IDS = { Rodrigo:"U0ASF42KMRV", Berny:"U0B94HNRL8H", Moy:"U0BQXGVKY4U", Aitana:"U0CNT0VBPFH", Ilan:"" };
+const SLACK_ALERTA_MACROS = new Set(["Soporte", "Facturación", "Vambe"]);
+const SLACK_RESUMEN_MACROS = new Set(["Revenue", "Atención a cliente"]);
+const CRM_URL = "https://chambas-crm.vercel.app";
+const tagSlack = o => SLACK_IDS[o] ? `<@${SLACK_IDS[o]}>` : `*${o === "Berny" ? "Bernardo" : o}*`;
+const sinHtml = x => String(x || "").replace(/<br\s*\/?>/g, " ").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, " ").trim();
+let slackPostOk = true;
+async function postSlack(text) {
+  if (!mcp || !slackPostOk) return false;
+  try { await mcp.callTool(SLACK_SERVER, "crm_post_message", { text }, { cache:{ staleTime:0, gcTime:0, refresh:true } }); return true; }
+  catch (e) { if (e && /herramienta_no_permitida|no_permitida|SLACK_TODO_CHANNEL|not_in_channel|missing_scope/i.test(String(e.code || e.message || ""))) slackPostOk = false; return false; }
+}
+// alerta inmediata de una tarea nueva (se llama al crear su registro); se guarda para no mandarla dos veces
+async function alertaTareaNueva(t, owner) {
+  if (!db || !owner || !SLACK_ALERTA_MACROS.has(macroDe(t.grupo))) return;
+  const id = "a:" + t.key.replace(/[^\w:.-]/g, "_").slice(0, 200);
+  try { const sn = await db.collection("slack_avisos").doc(id).get(); if (sn.exists) return; await db.collection("slack_avisos").doc(id).set({ at:hoyMx(), owner, key:t.key }); } catch (_) { return; }
+  const titulo = (TODO_TIPOS[t.tipo] || {}).titulo || t.grupo;
+  const detalle = (t.lines || []).map(sinHtml).filter(Boolean).slice(0, 2).join("\n");
+  const liga = t.tipo === "vambe" && t.vambe ? `<${t.vambe}|Abrir chat en Vambe>` : t.a && t.a.wa && kapso[normPh(t.a.wa)] ? `<https://inbox.kapso.ai/projects/${KAPSO_PROJECT}?conversation_id=${encodeURIComponent(kapso[normPh(t.a.wa)].convs.slice().sort((x, y) => (y.at > x.at ? 1 : -1))[0].id)}|Abrir en Kapso>` : "";
+  const ok = await postSlack(`🆕 ${tagSlack(owner)} tienes una tarea nueva de *${macroDe(t.grupo)}*${((TODO_MACROS.find(m => m[0] === macroDe(t.grupo)) || [0, []])[1].length > 1) ? ` › ${t.grupo}` : ""} · ${titulo}\n*${sinHtml(t.head || (t.a && t.a.empresa) || "")}*${detalle ? "\n" + detalle : ""}\n${liga ? liga + " · " : ""}<${CRM_URL}|Ver en el To-do>`);
+  if (!ok) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} }
+}
+// resumen de la mañana: lo manda la primera compu con el CRM abierto después de las 9 (lunes a viernes), una vez al día
+let resumenSlackHecho = "";
+async function resumenSlackManana() {
+  const hoy = localToday(), ahora = new Date(), hora = Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(ahora));
+  if (!db || resumenSlackHecho === hoy || !esDiaHab(hoy) || hora < 9 || packState !== "ok" || riskState !== "ok") return;
+  const id = "resumen:" + hoy;
+  try { const sn = await db.collection("slack_avisos").doc(id).get(); if (sn.exists) { resumenSlackHecho = hoy; return; } await db.collection("slack_avisos").doc(id).set({ at:hoyMx() }); } catch (_) { return; }
+  resumenSlackHecho = hoy;
+  const tasks = todoTasks().map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && t.d.done) && SLACK_RESUMEN_MACROS.has(macroDe(t.grupo)))
+    .filter(t => !(t.d && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoy))).filter(visibleHoy);
+  tasks.forEach(t => { t.owner = ownerOf(t); });
+  let alguno = false;
+  for (const o of TODO_FILTRO_PERSONAS) {
+    if (!activaEn(o, hoy)) continue;
+    const mias = tasks.filter(t => t.owner === o); if (!mias.length) continue;
+    const porTipo = {}; mias.forEach(t => { const k = `${macroDe(t.grupo)} › ${(TODO_TIPOS[t.tipo] || {}).titulo || t.grupo}`; porTipo[k] = (porTipo[k] || 0) + 1; });
+    const lineas = Object.entries(porTipo).sort((a, b) => b[1] - a[1]).map(([k, n]) => `• *${n}* ${n === 1 ? "tarea" : "tareas"} de ${k}`);
+    const ok = await postSlack(`☀️ Buenos días ${tagSlack(o)}, para hoy tienes *${mias.length}* ${mias.length === 1 ? "tarea" : "tareas"} de Revenue y Atención a cliente:\n${lineas.join("\n")}\n<${CRM_URL}|Abrir el To-do>`);
+    alguno = alguno || ok;
+  }
+  if (!alguno && slackPostOk === false) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} resumenSlackHecho = ""; }
+}
+// en segundo plano (cada 5 min, mientras alguien tenga el CRM abierto): cargar datos, asignar tareas nuevas (y avisar) y mandar el resumen de la mañana
+setInterval(() => { try { if (!mcp || !db) return; cargarTodo(); if (packState === "ok") todoAssign(todoTasks()); resumenSlackManana(); } catch (_) {} }, 5 * 60 * 1000);
+setTimeout(() => { try { if (mcp && db && packState === "ok") resumenSlackManana(); } catch (_) {} }, 90 * 1000);
 // ---------- Slack #alertas-vambe: alertas de Vambe → To-do de Moy (sección Vambe) ----------
 const VAMBE_CHANNEL = "C0B84JMD22U", VAMBE_DAYS = 14, VAMBE_APP = "https://app.vambeai.com/chat";
 const VAMBE_CATS = ["Cliente ya quiere pagar", "Asistencia humana", "Asistencia manual", "Llamadas", "Respondió al reminder", "Interesado", "Confirmados", "Ganados", "Lead viejo volvió"];
@@ -3231,6 +3286,8 @@ async function todoAssign(tasks) {
       snap:{ grupo:t.grupo, head:txt(t.head) || `Contactar a ${t.a.empresa || t.a.email || ""}`, line:txt((t.lines || [])[0]).slice(0, 200), empresa:t.a.empresa || "", email:t.a.email || "", tel:t.a.tel || "", wa:t.a.wa || "" } };
     todoDocs = { ...todoDocs, [t.key]:doc };
     try { await db.collection("todo").doc(t.key).set(doc); } catch (_) {}
+    // alerta en Slack solo para tareas que salen hoy (las de días pasados no se avisan)
+    if (!t.asig || t.asig >= localToday()) alertaTareaNueva(t, owner);
   }
   todoAssigning = false;
   render();
@@ -4379,7 +4436,7 @@ function renderInner() {
   if (loadState === "loading" && !raw.length) { $("content").innerHTML = skeleton(); return; }
   if (section === "sop") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderSoporte(); return; }
   if (section === "fact") { if (riskState === "idle") { loadRisk(); return; } if (sheetState === "idle") loadSheet(); $("content").innerHTML = renderFacturas(); return; }
-  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Días anteriores<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (sheetState === "idle") loadSheet(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals(); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr") { $("content").innerHTML = renderTodo("atr"); return; } $("content").innerHTML = renderTodo(); return; }
+  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Días anteriores<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } cargarTodo(); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr") { $("content").innerHTML = renderTodo("atr"); return; } $("content").innerHTML = renderTodo(); return; }
   if (section === "ins") $("seg").innerHTML = [["canc90", "Cancelaciones · 90 días"], ["canc30", "Cancelaciones · 30 días"], ["cancres", "Cancelaciones · 90 vs 30"], ["resp", "Tiempo de respuesta"], ["clientes", "Clientes"], ["contratados", "Contratados"], ["comunicacion", "Comunicación"]].map(([id, l]) => `<button aria-pressed="${insView === id}" data-insview="${id}">${l}</button>`).join("");
   if (section === "ins") { if (cancDState === "idle") loadCancData(); $("content").innerHTML = insView === "comunicacion" ? renderComunicacion() : insView === "contratados" ? renderContratadosIns() : insView === "clientes" ? renderClientes() : insView === "resp" ? renderRespuesta() : insView === "cancres" ? renderCancResumen() : renderCancelaciones(insView === "canc30" ? 30 : 90); if (openId) renderPanel(); return; }
   if (section === "cal" && calView === "pack") {
