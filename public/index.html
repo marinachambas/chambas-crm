@@ -3412,8 +3412,14 @@ function fechaHoja(a, Y, M) {
   return null;
 }
 // día del mes de una fecha de la hoja (número de serie de Excel o texto día/mes/año)
+// Ojo: la hoja está en formato de EE. UU., así que "03/12/26" (3 de diciembre) se guarda como 12 de marzo.
+// Si el "día" guardado es el mes actual o el anterior, la fecha viene volteada y el día real es el "mes" guardado.
 function diaHoja(a) {
-  if (typeof a === "number" && a > 20000) return new Date(Math.round((a - 25569) * 864e5)).getUTCDate();
+  if (typeof a === "number" && a > 20000) {
+    const dt = new Date(Math.round((a - 25569) * 864e5)), dd = dt.getUTCDate(), mm = dt.getUTCMonth() + 1;
+    const M = Number(localToday().slice(5, 7)), Mp = M === 1 ? 12 : M - 1;
+    return dd === M || dd === Mp ? mm : dd;
+  }
   if (a instanceof Date) return a.getDate();
   const m = typeof a === "string" && a.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
   if (m) { const dd = Number(m[1]); return dd >= 1 && dd <= 31 ? dd : null; }
