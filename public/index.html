@@ -3478,15 +3478,19 @@ function renderTodo(mode = "hoy") {
     ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
     ${subHtml}${todoGrupo === "Seguimiento" && mode !== "atr" ? (() => {
       // números de WhatsApp de las tareas abiertas de este seguimiento (respeta el filtro de persona)
-      const abiertas = show.filter(t => t.grupo === "Seguimiento" && (t.tipoVista || t.tipo) === todoSub && !(t.d && t.d.done) && normPh(t.a && t.a.wa).length >= 10);
-      const nums = [...new Set(abiertas.map(t => normPh(t.a.wa)))];
+      // teléfono de la tarea: WhatsApp y, si no hay, el teléfono de la cuenta o de la vacante
+      const telDe = t => [t.a && t.a.wa, t.a && t.a.tel, t.vac && t.vac.wa, t.vac && t.vac.tel].map(x => normPh(x)).find(x => x && x.length >= 10) || "";
+      const abiertas = show.filter(t => t.grupo === "Seguimiento" && (t.tipoVista || t.tipo) === todoSub && !(t.d && t.d.done)).map(t => ({ ...t, _tel:telDe(t) }));
+      const sinTel = abiertas.filter(t => !t._tel).length;
+      const conTel = abiertas.filter(t => t._tel);
+      const nums = [...new Set(conTel.map(t => t._tel))];
       // 15 días: una fila por vacante con los datos para llenar el mensaje; 8 días: solo números
       segCsv[todoSub] = todoSub === "seg15"
-        ? [...new Map(abiertas.map(t => { const r = t.vac || {}; return [normPh(t.a.wa) + "|" + (r.id || t.key), { telefono:normPh(t.a.wa), ejecutivo:t.owner || "", empresa:r.empresa || t.a.empresa || "", vacante:r.vacante || "", postulados:num(r.post), filtros:num(r.real), asistencias:num(r.asist) }]; })).values()]
+        ? [...new Map(conTel.map(t => { const r = t.vac || {}; return [t._tel + "|" + (r.id || t.key), { telefono:t._tel, ejecutivo:t.owner || "", empresa:r.empresa || t.a.empresa || "", vacante:r.vacante || "", postulados:num(r.post), filtros:num(r.real), asistencias:num(r.asist) }]; })).values()]
         : nums;
       const lbl = (subs.find(([k]) => k === todoSub) || [0, ""])[1];
       const n15 = todoSub === "seg15" ? segCsv.seg15.length : 0;
-      return `<div style="margin-top:10px"><button class="end-btn" data-segcsv="${esc(todoSub)}" ${nums.length ? "" : "disabled"}>⬇ Descargar CSV de WhatsApp · ${esc(lbl)} (${todoSub === "seg15" ? `${n15} ${n15 === 1 ? "vacante" : "vacantes"}` : `${nums.length} ${nums.length === 1 ? "número" : "números"}`})</button>${todoSub === "seg15" ? `<div class="small muted" style="margin-top:6px">Columnas: phone_number, ejecutivo, vacante, postulados, filtros, asistencias · plantilla: Hola, soy {ejecutivo} de Chambas 👋 Te comparto cómo va tu vacante "{vacante}" a 15 días: {postulados} postulados, {filtros} candidatos que pasaron tus filtros y {asistencias} asistencias registradas. ¿Cómo te ha ido con las entrevistas? Si quieres, te ayudamos a mejorar los resultados.</div>` : ""}</div>`;
+      return `<div style="margin-top:10px"><button class="end-btn" data-segcsv="${esc(todoSub)}" ${nums.length ? "" : "disabled"}>⬇ Descargar CSV de WhatsApp · ${esc(lbl)} (${todoSub === "seg15" ? `${n15} ${n15 === 1 ? "vacante" : "vacantes"}` : `${nums.length} ${nums.length === 1 ? "número" : "números"}`})</button><span class="small muted" style="margin-left:8px">${abiertas.length} ${abiertas.length === 1 ? "tarea" : "tareas"}${abiertas.length - sinTel > nums.length && todoSub !== "seg15" ? ` · ${abiertas.length - sinTel - nums.length} con número repetido (mismo cliente con varias vacantes)` : ""}${sinTel ? ` · <span class="zero">${sinTel} sin teléfono</span>` : ""}</span>${todoSub === "seg15" ? `<div class="small muted" style="margin-top:6px">Columnas: phone_number, ejecutivo, vacante, postulados, filtros, asistencias · plantilla: Hola, soy {ejecutivo} de Chambas 👋 Te comparto cómo va tu vacante "{vacante}" a 15 días: {postulados} postulados, {filtros} candidatos que pasaron tus filtros y {asistencias} asistencias registradas. ¿Cómo te ha ido con las entrevistas? Si quieres, te ayudamos a mejorar los resultados.</div>` : ""}</div>`;
     })() : ""}${diagC}
     ${!db ? `<div class="note">En esta vista no se pueden guardar tareas.</div>` : ""}
     ${html || `<div class="state"><b>${todoFilter === "done" ? "Todavía no hay tareas hechas" : "No hay tareas pendientes"}</b></div>`}
