@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 3.0 · ChambasAI</title>
+<title>Growth 3.1 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -97,6 +97,7 @@ tbody tr:hover{background:var(--hover)}
 .kcell{display:flex;align-items:center;gap:8px;white-space:nowrap}
 .kcell .tag{height:24px}
 .wa-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:#25d366;color:#fff;flex:none}
+.vb-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:#7c3aed;color:#fff;flex:none}.vb-btn svg{width:14px;height:14px}
 .wa-btn:hover{background:#1ebe5b}
 .kapso-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:#111;color:#fff;flex:none}
 .kapso-btn:hover{background:#333}
@@ -462,7 +463,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 3.0</h1>
+    <h1 id="app-name">Growth 3.1</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -959,9 +960,21 @@ function factItems() {
     });
     return { key:a.acc, wa:bestPh, tel:best && bestPh !== normPh(a.wa) ? "+" + bestPh : a.tel, nombre:a.empresa, email:a.email, vacs:a.vacs, d:best };
   });
+  // Una solicitud de factura es UNA por WhatsApp: si varias cuentas comparten el número (p. ej. una agencia),
+  // se muestra una sola fila/tarea con la lista de cuentas, en lugar de repetirla en cada cuenta.
+  const grupos = {};
+  items.forEach(x => { if (x.d) (grupos[x.wa] = grupos[x.wa] || []).push(x); });
+  const fuera = new Set();
+  Object.values(grupos).forEach(g => {
+    if (g.length < 2) return;
+    const em = new Set((g[0].d.emails || []).map(e => String(e).toLowerCase()));
+    const prim = g.find(x => em.has(String(x.email || "").toLowerCase())) || g.slice().sort((a, b) => String(a.nombre).localeCompare(String(b.nombre), "es"))[0];
+    prim.cuentas = g.map(x => x.nombre);
+    g.forEach(x => { if (x !== prim) fuera.add(x); });
+  });
   // Solo clientes con vacantes activas: las solicitudes que no se ligan a una cuenta activa no se muestran
   items.forEach(x => { x.etapa = etapaDe(x.d); });
-  return items.filter(x => !q || `${x.nombre} ${x.email} ${x.tel} ${x.d?.rfc || ""}`.toLowerCase().includes(q));
+  return items.filter(x => !fuera.has(x)).filter(x => !q || `${x.nombre} ${x.email} ${x.tel} ${x.d?.rfc || ""}`.toLowerCase().includes(q));
 }
 async function scanFacturasAll(full) {
   const metaRef = db.collection("meta").doc("facturas_scan");
@@ -1019,7 +1032,7 @@ const fFecha = iso => iso ? fmtDate(mxDate(iso)) : "—";
 function renderFacturas() {
   if (riskState !== "ok" && !riskRows.length) return skeleton();
   const list = factItems().filter(x => x.etapa === factStage).sort((a, b) => factStage === "sin" ? a.nombre.localeCompare(b.nombre, "es") : String(b.d?.[factStage === "emitida" ? "emitida_at" : "req_last"] || "").localeCompare(String(a.d?.[factStage === "emitida" ? "emitida_at" : "req_last"] || "")));
-  const cli = x => `<td><div class="kcell" style="align-items:flex-start;white-space:normal"><span class="btnstack">${x.wa ? `<a class="wa-btn" href="https://wa.me/${esc(x.wa)}" target="_blank" rel="noopener" title="Escribirle por WhatsApp">${WA_ICON}</a>` : ""}${kapsoBtn(x.wa)}</span><div><div class="v-name">${esc(x.nombre)}</div><div class="v-mail">${esc(x.email)}${x.tel ? (x.email ? " · " : "") + esc(x.tel) : ""}</div>${x.vacs == null ? '<div class="v-mail">Sin vacantes activas o cuenta no identificada</div>' : ""}</div></div></td>`;
+  const cli = x => `<td><div class="kcell" style="align-items:flex-start;white-space:normal"><span class="btnstack">${x.wa ? `<a class="wa-btn" href="https://wa.me/${esc(x.wa)}" target="_blank" rel="noopener" title="Escribirle por WhatsApp">${WA_ICON}</a>` : ""}${kapsoBtn(x.wa)}</span><div><div class="v-name">${esc(x.nombre)}</div><div class="v-mail">${esc(x.email)}${x.tel ? (x.email ? " · " : "") + esc(x.tel) : ""}</div>${(x.cuentas || []).length > 1 ? `<div class="vs" style="text-align:left;color:var(--orange-text)">Mismo WhatsApp en ${x.cuentas.length} cuentas: ${esc(x.cuentas.join(", "))} · es una sola solicitud</div>` : ""}${x.vacs == null ? '<div class="v-mail">Sin vacantes activas o cuenta no identificada</div>' : ""}</div></div></td>`;
   let head, body;
   if (factStage === "sin") {
     head = ["Cliente", "Vacantes activas", "Habló con Kapso"];
@@ -1190,6 +1203,70 @@ function renderSoporte() {
 let cancelPages = 0;
 const SLACK_SERVER = "Slack", SLACK_CHANNEL = "C08DP2PPUAJ", CANCEL_DAYS = 90;
 let cancels = [], cancelByPay = {}, cancelByEmail = {}, cancelState = "idle", cancelErr = "";
+// ---------- Slack #alertas-vambe: alertas de Vambe → To-do de Moy (sección Vambe) ----------
+const VAMBE_CHANNEL = "C0B84JMD22U", VAMBE_DAYS = 14, VAMBE_APP = "https://app.vambeai.com/chat";
+const VAMBE_CATS = ["Cliente ya quiere pagar", "Asistencia humana", "Asistencia manual", "Llamadas", "Respondió al reminder", "Interesado", "Confirmados", "Ganados", "Lead viejo volvió"];
+const VB_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3C6.5 3 2 6.9 2 11.7c0 2.6 1.3 4.9 3.4 6.5L4.6 22l4.3-2.3c1 .3 2 .4 3.1.4 5.5 0 10-3.9 10-8.7S17.5 3 12 3z"/></svg>';
+let vbAlerts = [], vbState = "idle", vbErr = "";
+function parseVambe(text) {
+  const out = [];
+  String(text || "").split(/\n(?=### Result )|\n(?=\d+\. #)|(?==== Message from)/).forEach(raw0 => {
+    if (/CONVERTED enviado|se ha unido al canal/i.test(raw0)) return;
+    const b = desHtml(raw0).replace(/^>\s?/gm, "").replace(/\*/g, "").replace(/:[a-z_]+:/g, "").replace(/[ \t]+\n/g, "\n");
+    const tm = b.match(/(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}):\d{2} C[SD]T/);
+    if (!tm) return;
+    const at = new Date(`${tm[1]}T${tm[2]}:00-06:00`).toISOString();
+    let cat = "";
+    if (/Cliente ya quiere pagar/i.test(b)) cat = "Cliente ya quiere pagar";
+    else if (/Lead respondi[oó] al reminder/i.test(b)) cat = "Respondió al reminder";
+    else if (/Lead necesita asistencia manual/i.test(b)) cat = "Asistencia manual";
+    else if (/Lead viejo volvi[oó] a escribir/i.test(b)) cat = "Lead viejo volvió";
+    else { const m = b.match(/Nuevo mensaje · ([^\n]+)/); if (m) { const c = m[1].trim(); cat = VAMBE_CATS.find(x => x.toLowerCase() === c.toLowerCase()) || c; } }
+    if (!cat) return;
+    const ETQ = ["Nombre", "Empresa", "Telefono", "Teléfono", "Chat", "Lead", "Tel", "Número", "Numero", "Qué necesita", "Último mensaje", "Llamada", "Mensaje del lead", "Motivo de escalación", "Estaba en Asistencia Humana"];
+    const campo = lbl => {
+      const re = new RegExp(`(?:^|\\n)${lbl}[^:\\n]*:[ \\t]*([\\s\\S]*?)(?=\\n(?:${ETQ.join("|")})[^:\\n]*:|\\n(?:Ver lead|Abrir Vambe|✓|✗)|$)`, "i");
+      const m = b.match(re); return m ? m[1].replace(/^\s*>\s?/gm, "").replace(/\n{2,}/g, "\n").trim() : "";
+    };
+    const url = (b.match(/Abrir Vambe[^:]*:\s*(https:\/\/app\.vambeai\.com\/[^\s>|)]+)/) || b.match(/(https:\/\/app\.vambeai\.com\/chat[^\s>|)]+)/) || b.match(/(https:\/\/app\.vambeai\.com\/[^\s>|)]+)/) || [])[1] || "";
+    const lead = campo("Nombre") || campo("Lead");
+    const tel = (campo("Telefono") || campo("Teléfono") || campo("Tel") || campo("Número") || campo("Numero")).replace(/[^\d+]/g, "");
+    const extra = (b.match(/\n\s*([^\n·]+ · [^\n]+)\n/) || [])[1] || "";
+    out.push({ cat, at, lead:lead.replace(/^mailto:/, "").replace(/\|.*$/, "").split("\n")[0].trim(), empresa:(campo("Empresa") || "").replace(/^No especificada$/i, ""), tel,
+      necesita:(campo("Qué necesita") || campo("Motivo de escalación")).replace(extra.trim(), "").trim(), ultimo:(campo("Último mensaje") || campo("Mensaje del lead") || campo("Estaba en Asistencia Humana")).replace(extra.trim(), "").trim(),
+      llamada:campo("Llamada"), extra:/Nuevo mensaje|Cliente ya quiere/.test(extra) ? "" : extra.trim(), url });
+  });
+  return out;
+}
+async function loadVambe(fresh = false) {
+  if (!mcp) return;
+  vbState = "loading";
+  const oldest = String(Math.floor((Date.now() - VAMBE_DAYS * 864e5) / 1000));
+  const cache = { cache:{ staleTime:5 * 60 * 1000, gcTime:24 * 3600 * 1000, refresh:fresh } };
+  const leer = async (tool, base) => {
+    const all = []; let cursor = null;
+    for (let i = 0; i < 30; i++) {
+      const args = { ...base }; if (cursor) args.cursor = cursor;
+      const res = await mcp.callTool(SLACK_SERVER, tool, args, cache);
+      let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) { p = { messages:p }; } }
+      const txt = p?.messages || p?.results || "";
+      const found = parseVambe(txt);
+      all.push(...found);
+      const m = String(p?.pagination_info || "").match(/cursor:?\s*`([^`]+)`/);
+      cursor = m ? m[1] : null;
+      if (!String(txt).trim() || !cursor) break;
+    }
+    return all;
+  };
+  try {
+    // leer el canal (trae las alertas con botones); si no se puede, buscar en el canal
+    let a = [];
+    try { a = await leer("slack_read_channel", { channel_id:VAMBE_CHANNEL, oldest, limit:100, response_format:"detailed" }); }
+    catch (_) { a = await leer("slack_search_public", { query:`in:<#${VAMBE_CHANNEL}>`, include_bots:true, include_context:false, limit:20, response_format:"detailed", sort:"timestamp", after:oldest }); }
+    vbAlerts = a; vbState = "ok"; vbErr = "";
+  } catch (e) { vbState = "error"; vbErr = (e && (e.code || e.message)) || "error"; }
+  render();
+}
 // ---------- Slack #tickets-soporte: avisos del Agente de Soporte (asistencia humana → Soporte · factura → Factura) ----------
 const SLACK_TK_CHANNEL = "C0BS8AET1T5", SLACK_TK_DAYS = 30;
 let slkTk = [], slkFac = [], slkTkState = "idle", slkTkErr = "";
@@ -2592,6 +2669,7 @@ const TODO_MACROS = [
   ["Atención a cliente", ["Seguimiento", "Recordatorios", "Reintentos"]],
   ["Soporte", ["Soporte"]],
   ["Facturación", ["Factura"]],
+  ["Vambe", VAMBE_CATS],
 ];
 const TODO_GRUPOS = TODO_MACROS.flatMap(m => m[1]);
 const macroDe = g => (TODO_MACROS.find(m => m[1].includes(g)) || TODO_MACROS[0])[0];
@@ -2724,6 +2802,7 @@ function todoTasks() {
       msg:o => `Hola, soy ${o} de Chambas 👋 Recibimos tu solicitud de factura. Para emitirla, ¿me compartes tu Constancia de Situación Fiscal en PDF? Si no la tienes a la mano, también me sirve tu RFC, razón social, código postal, régimen fiscal y el correo al que te la enviamos.` });
     if (x.etapa === "datos") tasks.push({ key:`fac:emi:${x.key}:${String(d.datos_last || d.datos_at || ped).slice(0, 10)}`, acc:x.key, grupo:"Factura", tipo:"fac_emi", a, peso:-Number(String(d.datos_last || ped).replace(/\D/g, "").slice(0, 12) || 0), facWa:x.wa,
       lines:[`Compartió sus datos el ${esc(fFecha(d.datos_last || d.datos_at))} · ${d.rfc ? `RFC <b>${esc(d.rfc)}</b>` : "RFC no detectado"}${d.adjunto ? ` · <a href="${esc(d.adjunto)}" target="_blank" rel="noopener">Ver constancia</a>` : ""}`,
+        ...((x.cuentas || []).length > 1 ? [`<span style="color:var(--orange-text)">Mismo WhatsApp en ${x.cuentas.length} cuentas (${esc(x.cuentas.join(", "))}): es una sola solicitud — revisa si va una factura o una por cuenta</span>`] : []),
         ...(d.enviada_at && (!d.req_last || d.enviada_at > d.req_last) ? [`<span style="color:var(--orange-text)">Kapso dice que ya la envió (${esc(fFecha(d.enviada_at))}) — confirma y márcala como emitida</span>`] : []),
         kapsoLine(x.wa, String(ped).slice(0, 10))],
       msg:o => `Hola, soy ${o} de Chambas 👋 Ya quedó emitida tu factura y te la enviamos a tu correo. Cualquier cosa quedo al pendiente.` });
@@ -2863,6 +2942,29 @@ function todoTasks() {
       lines:[`Día ${dia} de 30 · <b>${r.post}</b> postulados · <b>${r.real}</b> reales · <b>${r.asist}</b> asistencias · <b>${r.contr}</b> contratados · vence ${esc(fmtShort(r.vence))}`, quejaKapso(r.wa)].filter(Boolean),
       msg:o => `Hola, soy ${o} de Chambas 👋 Te comparto cómo va tu vacante "${r.vacante}" a 15 días: ${r.post} postulados, ${r.real} candidatos que pasaron tus filtros y ${r.asist} ${r.asist === 1 ? "asistencia registrada" : "asistencias registradas"}. ¿Cómo te ha ido con las entrevistas? Si quieres, te ayudamos a mejorar los resultados.` });
   });
+  // 14) Alertas de #alertas-vambe (Slack) → To-do de Moy, sección Vambe (una tarea por lead y tipo de alerta; vuelve a salir si llega una alerta nueva)
+  const limVb = new Date(Date.now() - VAMBE_DAYS * 864e5).toISOString();
+  const vbPorLead = {};
+  vbAlerts.filter(x => x.at >= limVb).sort((p, q2) => String(p.at).localeCompare(String(q2.at))).forEach(x => {
+    const quien = normPh(x.tel) || String(x.lead || "").toLowerCase().trim(); if (!quien) return;
+    const k = `${x.cat}|${quien}`, prev = vbPorLead[k];
+    vbPorLead[k] = { ...x, url:x.url || (prev && prev.url) || "", tel:x.tel || (prev && prev.tel) || "", empresa:x.empresa || (prev && prev.empresa) || "", n:(prev ? prev.n : 0) + 1, quien };
+  });
+  // la liga del chat de un lead sirve para todas sus alertas
+  const vbUrlPorLead = {}; Object.values(vbPorLead).forEach(x => { if (x.url) vbUrlPorLead[x.quien] = x.url; });
+  Object.values(vbPorLead).forEach(x => {
+    const ph = normPh(x.tel);
+    const base = `vb:${x.cat}:${x.quien}`;
+    const d0 = todoDocs[base];
+    const key = d0 && d0.done && d0.doneAt && new Date(x.at) > new Date(isoDeMx(d0.doneAt)) ? `${base}:${x.at.slice(0, 16)}` : base;
+    tasks.push({ key, asig:asignacionTicket(x.at) > hoy ? hoy : asignacionTicket(x.at), acc:"vb:" + x.quien, fixedOwner:"Moy", grupo:x.cat, tipo:"vambe", peso:-(Date.now() - new Date(x.at)) / 36e5,
+      vambe:x.url || vbUrlPorLead[x.quien] || "",
+      a:{ empresa:x.empresa || x.lead || (ph ? "+" + ph : ""), email:/@/.test(x.lead) ? x.lead : "", tel:ph ? "+" + ph : "", wa:ph },
+      head:`<b>${esc(x.lead || x.empresa || "+" + ph)}</b>${x.empresa && x.lead ? ` · ${esc(x.empresa)}` : ""} · ${esc(x.cat)}${x.n > 1 ? ` <span class="muted">(${x.n} alertas)</span>` : ""}`,
+      lines:[`${esc(fechaHora(x.at))} · <span class="muted">#alertas-vambe</span>${x.llamada ? ` · Llamada: <b>${esc(x.llamada)}</b>` : ""}${x.extra ? ` · ${esc(x.extra)}` : ""}`,
+        ...(x.necesita ? [`<b>${x.cat === "Asistencia manual" ? "Motivo" : "Qué necesita"}:</b> ${esc(x.necesita.slice(0, 300))}`] : []),
+        ...(x.ultimo && x.ultimo !== x.necesita ? [`<b>Último mensaje:</b> “${esc(x.ultimo.slice(0, 300))}”`] : [])] });
+  });
   // 13) Avisos de #tickets-soporte (Slack): "asistencia humana" → Soporte (junto con lo que detecta Kapso, sin duplicar) · "su factura" → Factura
   const limSlk = new Date(Date.now() - SLACK_TK_DAYS * 864e5).toISOString();
   const keyReabre = (base, x) => { const d = todoDocs[base]; return d && d.done && d.doneAt && x.at && new Date(x.at) > new Date(String(d.doneAt).replace(" ", "T") + (String(d.doneAt).length <= 19 ? "-06:00" : "")) ? `${base}:${x.ticket || x.at.slice(0, 16)}` : base; };
@@ -2900,9 +3002,18 @@ function todoTasks() {
     t.head = `Atender ticket de <b>${esc(empresa)}</b>${waName && waName.toLowerCase() !== String(empresa).toLowerCase() ? ` · <span class="muted">WhatsApp:</span> ${esc(waName)}` : ""}${t.motivoTxt ? ` · ${esc(t.motivoTxt)}` : ""}`;
   });
   const facTels = new Set(tasks.filter(t => t.tipo === "fac_emi").map(t => normPh(t.facWa || t.a.wa)).filter(Boolean));
+  // cruce con la sección Facturas: si ese WhatsApp o correo ya tiene su solicitud ahí (con datos, emitida o no emitida después del aviso), no se duplica
+  const facPorMail = {}; Object.entries(facturas).forEach(([fph, fd]) => (fd.emails || []).forEach(e => { facPorMail[String(e).toLowerCase()] = fph; }));
   slkFac.filter(x => x.at >= limSlk).forEach(x => {
     const ph = normPh(x.num);
     if (facTels.has(ph)) return;
+    const fph = facturas[ph] ? ph : facPorMail[String(x.email || "").toLowerCase()];
+    const fd = fph && facturas[fph];
+    if (fd) {
+      if (facTels.has(fph)) return;
+      const cerrada = (fd.emitida_at && fd.emitida_at >= x.at) || (fd.no_emitida_at && fd.no_emitida_at >= x.at);
+      if (cerrada) return;
+    }
     const du = tkOwner(ph);
     if (du.acc && noContactar[du.acc]) return;
     const base = `facslack:${x.conv || x.ticket}`;
@@ -2910,6 +3021,7 @@ function todoTasks() {
     tasks.push({ key:keyReabre(base, x), conv:x.conv || "", asig:laboral(String(asignacionTicket(x.at))), acc:du.acc || ("tel:" + ph), grupo:"Factura", tipo:"fac_slack", peso:(Date.now() - new Date(x.at)) / 36e5,
       a:{ empresa:x.empresa || du.empresa || (r && r.empresa) || x.cliente || "+" + ph, email:x.email || (r && r.email) || "", tel:(r && r.tel) || "+" + ph, wa:ph },
       head:`Factura de <b>${esc(x.empresa || du.empresa || x.cliente || "+" + ph)}</b>${x.cliente && x.empresa ? ` · ${esc(x.cliente)}` : ""}`,
+      facWa:fd ? fph : "",
       lines:[...ctxLines(x), ...(x.url ? [`<a href="${esc(x.url)}" target="_blank" rel="noopener">Revisar y aprobar ${esc(x.folio || "la factura")} ↗</a>`] : [])] });
   });
   tasks.push(...tareasComunicacion(hoy));
@@ -2917,6 +3029,7 @@ function todoTasks() {
   return tasks.filter(t => !(todoDocs[t.key] && todoDocs[t.key].eliminada));
 }
 const TODO_TIPOS = {
+  vambe:{ titulo:"Alertas de Vambe (#alertas-vambe)", instr:"Alertas que manda Vambe a Slack #alertas-vambe. Abre el chat con la burbuja morada, atiende al lead y marca como hecha. Si llega otra alerta del mismo lead, vuelve a salir." },
   fac_slack:{ titulo:"Clientes que necesitan su factura (#tickets-soporte)", instr:"Avisos del Agente de Soporte en Slack #tickets-soporte: el cliente pidió su factura o tiene un problema con ella. Revisar el contexto, emitir o corregir la factura (si hay liga de aprobación, revisarla ahí), contestarle en Kapso y marcar como hecha." },
   fac_sol:{ titulo:"Pidieron factura y faltan sus datos", instr:"Pedirles su Constancia de Situación Fiscal (o RFC, razón social, código postal, régimen y correo). Cuando la manden, la tarea pasa sola a “Emitir factura”." },
   fac_emi:{ titulo:"Emitir factura", instr:"Ya mandaron sus datos fiscales: emitir la factura y enviarla. Al terminar, pica “Marcar emitida”. Si al final no se va a emitir, pica “Marcar no emitida”. Las dos se actualizan también en la sección Facturas." },
@@ -3070,6 +3183,8 @@ async function todoToggle(key, done) {
   todoDocs = { ...todoDocs, [key]:doc }; render();
   try { await db.collection("todo").doc(key).set(doc); } catch (_) { todoDocs = { ...todoDocs, [key]:prev }; render(); toast("No se guardó"); return; }
   if (done && tk && (COM_CAT[tk.tipo] || tk.tipo === "reint")) registrarContacto(tk, doneOwner);
+  // factura hecha en el To-do = factura emitida en la sección Facturas (y al revés), para que no se haga dos veces
+  if (done && tk && (tk.tipo === "fac_emi" || tk.tipo === "fac_slack") && tk.facWa && facturas[tk.facWa] && !facturas[tk.facWa].emitida_at) setEmitida(tk.facWa, true);
 }
 async function todoReassign(acc, key) {
   if (!db) return;
@@ -3141,16 +3256,18 @@ function renderTodo(mode = "hoy") {
   const open = withDoc.filter(t => !(t.d && t.d.done));
   const done = mode === "atr" ? [] : withDoc.filter(t => t.d && t.d.done);
   withDoc.forEach(t => { t.owner = ownerOf(t); });
-  const show = todoFilter === "done" ? done : open.filter(t => todoFilter === "all" || t.owner === todoFilter);
-  const cntO = o => open.filter(t => t.owner === o).length;
+  // la sección Vambe solo aparece en el To-do de Moy
+  const soloMoy = t => t.tipo !== "vambe" || todoFilter === "Moy";
+  const show = todoFilter === "done" ? done.filter(soloMoy) : open.filter(t => (todoFilter === "all" || t.owner === todoFilter) && soloMoy(t));
+  const cntO = o => open.filter(t => t.owner === o && (t.tipo !== "vambe" || o === "Moy")).length;
   if (mode === "atr" && todoFilter === "done") todoFilter = "all";
-  const chips = [["all", mode === "atr" ? "Atrasadas" : "Pendientes", open.length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])]
+  const chips = [["all", mode === "atr" ? "Atrasadas" : "Pendientes", open.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])]
     .map(([id, l, n]) => `<button class="rchip${todoFilter === id ? " on" : ""}" data-todof="${esc(id)}">${OWNER_COLOR[id] ? `<span class="dot ${OWNER_COLOR[id]}"></span>` : ""}${l} <b>${n}</b></button>`).join("");
   // al elegir a una persona, solo se ven las pestañas donde tiene tareas
   const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter) || todoFilter === "done"; // en Hechas y por persona solo se ven las categorías con tareas
   const cuenta = g => show.filter(t => t.grupo === g).length;
   const selCol = OWNER_COLOR[todoFilter] || "gray";
-  const macrosVis = porPersona ? TODO_MACROS.filter(m => m[1].some(g => cuenta(g))) : TODO_MACROS;
+  const macrosVis = (porPersona ? TODO_MACROS.filter(m => m[1].some(g => cuenta(g))) : TODO_MACROS).filter(m => m[0] !== "Vambe" || todoFilter === "Moy");
   if (macrosVis.length && !macrosVis.some(m => m[0] === todoMacro)) todoMacro = macrosVis[0][0];
   const mtabs = macrosVis.map(([m, gs]) => `<button aria-pressed="${todoMacro === m}" data-todomacro="${esc(m)}">${esc(m)}<span class="n">${gs.reduce((x, g) => x + cuenta(g), 0)}</span></button>`).join("");
   const enMacro = (TODO_MACROS.find(m => m[0] === todoMacro) || TODO_MACROS[0])[1];
@@ -3167,7 +3284,7 @@ function renderTodo(mode = "hoy") {
     return `<div class="todo-item${isDone ? " done" : ""}">
       ${(() => { const cid = segConvId(t); return cid ? (segK[cid] ? `<button class="plus-btn on" data-segplus="${esc(t.key)}" title="Ver en Notificaciones">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="${esc(t.key)}" title="Dar seguimiento a esta conversación en Notificaciones">+ Seguir</button>`) : ""; })()}
       ${t.tipo === "pdec" || t.tipo === "rec" ? "" : `<label class="todo-check"><input type="checkbox" data-todochk="${esc(t.key)}" ${isDone ? "checked" : ""} ${d && db ? "" : "disabled"} aria-label="Marcar como hecha"></label>`}
-      <span class="tl-btns">${a.wa ? `<a class="wa-btn" href="https://wa.me/${esc(a.wa)}${t.msg ? "?text=" + encodeURIComponent(t.msg(t.owner || "tu ejecutivo")) : ""}" target="_blank" rel="noopener" title="${t.msg ? "Abrir WhatsApp con el mensaje escrito" : "Escribirle por WhatsApp"}">${WA_ICON}</a>` : ""}${kapsoBtn(a.wa)}</span>
+      <span class="tl-btns">${t.tipo === "vambe" ? `<a class="vb-btn" href="${esc(t.vambe || VAMBE_APP)}" target="_blank" rel="noopener" title="${t.vambe ? "Abrir el chat en Vambe" : "Abrir Vambe (la alerta no trae liga directa al chat)"}">${VB_ICON}</a>` : ""}${a.wa ? `<a class="wa-btn" href="https://wa.me/${esc(a.wa)}${t.msg ? "?text=" + encodeURIComponent(t.msg(t.owner || "tu ejecutivo")) : ""}" target="_blank" rel="noopener" title="${t.msg ? "Abrir WhatsApp con el mensaje escrito" : "Escribirle por WhatsApp"}">${WA_ICON}</a>` : ""}${kapsoBtn(a.wa)}</span>
       <div class="todo-body">
         <div>${t.head || `Contactar a <b>${esc(a.empresa || a.email)}</b>`}</div>
         <div class="v-mail">${esc(a.email)}${a.tel ? " · " + esc(a.tel) : ""}</div>
@@ -4198,7 +4315,7 @@ function renderInner() {
   if (loadState === "loading" && !raw.length) { $("content").innerHTML = skeleton(); return; }
   if (section === "sop") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderSoporte(); return; }
   if (section === "fact") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderFacturas(); return; }
-  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Días anteriores<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals(); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr") { $("content").innerHTML = renderTodo("atr"); return; } $("content").innerHTML = renderTodo(); return; }
+  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Días anteriores<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals(); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr") { $("content").innerHTML = renderTodo("atr"); return; } $("content").innerHTML = renderTodo(); return; }
   if (section === "ins") $("seg").innerHTML = [["canc90", "Cancelaciones · 90 días"], ["canc30", "Cancelaciones · 30 días"], ["cancres", "Cancelaciones · 90 vs 30"], ["resp", "Tiempo de respuesta"], ["clientes", "Clientes"], ["contratados", "Contratados"], ["comunicacion", "Comunicación"]].map(([id, l]) => `<button aria-pressed="${insView === id}" data-insview="${id}">${l}</button>`).join("");
   if (section === "ins") { if (cancDState === "idle") loadCancData(); $("content").innerHTML = insView === "comunicacion" ? renderComunicacion() : insView === "contratados" ? renderContratadosIns() : insView === "clientes" ? renderClientes() : insView === "resp" ? renderRespuesta() : insView === "cancres" ? renderCancResumen() : renderCancelaciones(insView === "canc30" ? 30 : 90); if (openId) renderPanel(); return; }
   if (section === "cal" && calView === "pack") {
@@ -4499,7 +4616,7 @@ document.addEventListener("click", e => {
   const pms_ = t.closest("[data-progmes]"); if (pms_) { progMes = pms_.dataset.progmes; render(); return; }
   const tv_ = t.closest("[data-todoview]"); if (tv_) { todoView = tv_.dataset.todoview; render(); return; }
   const fn_ = t.closest("[data-facnoemit]"); if (fn_) { const tk = todoTasks().find(x => x.key === fn_.dataset.facnoemit); if (tk) { setNoEmitida(tk.facWa, true); todoToggle(tk.key, true); } return; }
-  const fe_ = t.closest("[data-facemit]"); if (fe_) { const tk = todoTasks().find(x => x.key === fe_.dataset.facemit); if (tk) { setEmitida(tk.facWa, true); todoToggle(tk.key, true); } return; }
+  const fe_ = t.closest("[data-facemit]"); if (fe_) { const tk = todoTasks().find(x => x.key === fe_.dataset.facemit); if (tk) todoToggle(tk.key, true); return; }
   const pd_ = t.closest("[data-pdec]"); if (pd_) { const tk = todoTasks().find(x => x.key === pd_.dataset.key); if (tk) decidirPauta(tk, pd_.dataset.pdec === "si"); return; }
   const cpl = t.closest("[data-copylink]"); if (cpl) { (navigator.clipboard ? navigator.clipboard.writeText(cpl.dataset.copylink) : Promise.reject()).then(() => toast("Link copiado"), () => toast("No se pudo copiar")); return; }
   const pcp = t.closest("[data-ppcopy]"); if (pcp) { const vid = pcp.dataset.ppcopy, r = raw.find(v => v.id === vid); if (r) { const txt = textoFicha(datosFicha(r, fichas[vid]), pautaReq[vid]); (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast("Ficha copiada"), () => toast("No se pudo copiar")); } return; }
@@ -4579,7 +4696,7 @@ document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.da
 document.addEventListener("keydown", e => { if (e.key === "Escape") { if (popEl) closePop(); else if (openId) closePanel(); } });
 setInterval(renderUpdated, 60000);
 // #tickets-soporte: revisar el canal cada 10 minutos mientras la página está abierta
-setInterval(() => { if (mcp && slkTkState !== "loading") loadSlackTickets(true); }, 10 * 60 * 1000);
+setInterval(() => { if (mcp && slkTkState !== "loading") loadSlackTickets(true); if (mcp && vbState !== "loading") loadVambe(true); }, 10 * 60 * 1000);
 window.addEventListener("hashchange", () => { actOn = location.hash === "#actividad"; render(); });
 document.addEventListener("change", e => {
   const kh = e.target && e.target.dataset && e.target.dataset.knhecho;
