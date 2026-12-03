@@ -1265,7 +1265,7 @@ function cargarTodo() {
   if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals();
 }
 // ---------- Alertas del To-do en Slack (canal configurado en Vercel: SLACK_TODO_CHANNEL) ----------
-// · Resumen en la mañana (después de las 9, lunes a viernes) para cada persona: sus tareas de hoy de Revenue y Atención a cliente, por tipo
+// · Resumen en la mañana (todos los días, desde las 6 am, una sola vez) para cada persona: sus tareas de hoy de Revenue y Atención a cliente, por tipo
 // · Alerta inmediata cuando se asigna una tarea nueva de Soporte, Facturación o Vambe, taggeando a quien le tocó
 const SLACK_IDS = { Rodrigo:"U0ASF42KMRV", Berny:"U0B94HNRL8H", Moy:"U0BQXGVKY4U", Aitana:"U0CNT0VBPFH", Ilan:"", Marina:"U09113TCMU7" };
 // cada vacante nueva en To-do › Por pautar → alerta taggeando a Marina (una vez por solicitud; solo las de hoy)
@@ -1279,13 +1279,18 @@ async function alertasPorPautar() {
       if (x.decision !== "si" || x.estado !== "pendiente" || String(x.at || "").slice(0, 10) < hoy) continue;
       const id = ("p:" + vid + ":" + String(x.at || "")).replace(/[^\w:.-]/g, "_").slice(0, 200);
       try { const sn = await db.collection("slack_avisos").doc(id).get(); if (sn.exists) continue; await db.collection("slack_avisos").doc(id).set({ at:hoyMx(), vid }); } catch (_) { continue; }
-      const r = raw.find(v => v.id === vid) || {};
+      let r = raw.find(v => v.id === vid) || (fichas[vid] ? { vacante:fichas[vid].vacante || fichas[vid].puesto, empresa:fichas[vid].empresa } : null);
+      if ((!r || !r.vacante) && /^[0-9a-f-]{36}$/i.test(vid) && mcp) {
+        try { const res = await mcp.callTool(SERVER, TOOL, { query:`SELECT COALESCE(vs.title, v.name) vacante, c.name empresa FROM vacancy v LEFT JOIN company c ON c.id = v."companyId" LEFT JOIN vacancy_structured vs ON vs.vacancy_id::text = v.id::text WHERE v.id = '${vid}' LIMIT 1`, max_rows:1 }, { cache:{ staleTime:3600 * 1000, gcTime:24 * 3600 * 1000 } }); let p2 = res.payload; if (typeof p2 === "string") { try { p2 = JSON.parse(p2); } catch (_) {} } const row = Array.isArray(p2) ? p2[0] : null; if (row) r = { vacante:row.vacante, empresa:row.empresa }; } catch (_) {}
+      }
+      r = r || {};
       const ok = await postSlack(`📣 ${tagSlack("Marina")} hay una vacante nueva en *Por pautar*: *${r.vacante || "vacante"}*${r.empresa ? ` · ${r.empresa}` : ""}${x.por ? ` · la pidió ${x.por === "Berny" ? "Bernardo" : x.por}` : ""}\n<${CRM_URL}|Ver en el To-do › Por pautar>`);
       if (!ok) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} }
     }
   } finally { porPautarCorriendo = false; }
 }
 const SLACK_ALERTA_MACROS = new Set(["Soporte", "Facturación", "Vambe"]);
+const SOPORTE_AVISAR = ["Berny", "Aitana", "Ilan"];
 const SLACK_RESUMEN_MACROS = new Set(["Revenue", "Atención a cliente"]);
 const CRM_URL = "https://chambas-crm.vercel.app";
 const tagSlack = o => SLACK_IDS[o] ? `<@${SLACK_IDS[o]}>` : `*${o === "Berny" ? "Bernardo" : o}*`;
@@ -1306,14 +1311,16 @@ async function alertaTareaNueva(t, owner) {
   const titulo = (TODO_TIPOS[t.tipo] || {}).titulo || t.grupo;
   const detalle = (t.lines || []).map(sinHtml).filter(Boolean).slice(0, 2).join("\n");
   const liga = t.tipo === "vambe" ? `<${t.vambe || VAMBE_APP}|Abrir chat en Vambe>` : t.a && t.a.wa && kapso[normPh(t.a.wa)] ? `<https://inbox.kapso.ai/projects/${KAPSO_PROJECT}?conversation_id=${encodeURIComponent(kapso[normPh(t.a.wa)].convs.slice().sort((x, y) => (y.at > x.at ? 1 : -1))[0].id)}|Abrir en Kapso>` : "";
-  const ok = await postSlack(`🆕 ${tagSlack(owner)} tienes una tarea nueva de *${macroDe(t.grupo)}*${((TODO_MACROS.find(m => m[0] === macroDe(t.grupo)) || [0, []])[1].length > 1) ? ` › ${t.grupo}` : ""} · ${titulo}\n*${sinHtml(t.head || (t.a && t.a.empresa) || "")}*${detalle ? "\n" + detalle : ""}\n${liga ? liga + " · " : ""}<${CRM_URL}|Ver en el To-do>`);
+  // en Soporte se avisa a todo el equipo de soporte (Bernardo, Aitana e Ilan desde que entra y tenga Slack), además de a quien le tocó
+  const extra = macroDe(t.grupo) === "Soporte" ? SOPORTE_AVISAR.filter(o => o !== owner && activaEn(o, localToday()) && SLACK_IDS[o]).map(tagSlack) : [];
+  const ok = await postSlack(`🆕 ${tagSlack(owner)} tienes una tarea nueva de *${macroDe(t.grupo)}*${extra.length ? ` (cc ${extra.join(" ")})` : ""}${((TODO_MACROS.find(m => m[0] === macroDe(t.grupo)) || [0, []])[1].length > 1) ? ` › ${t.grupo}` : ""} · ${titulo}\n*${sinHtml(t.head || (t.a && t.a.empresa) || "")}*${detalle ? "\n" + detalle : ""}\n${liga ? liga + " · " : ""}<${CRM_URL}|Ver en el To-do>`);
   if (!ok) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} }
 }
-// resumen de la mañana: lo manda la primera compu con el CRM abierto después de las 9 (lunes a viernes), una vez al día
+// resumen de la mañana: lo manda la primera compu con el CRM abierto después de las 6 am, una vez al día
 let resumenSlackHecho = "";
 async function resumenSlackManana() {
   const hoy = localToday(), ahora = new Date(), hora = Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(ahora));
-  if (!db || resumenSlackHecho === hoy || !esDiaHab(hoy) || hora < 9 || packState !== "ok" || riskState !== "ok") return;
+  if (!db || resumenSlackHecho === hoy || hora < 6 || packState !== "ok" || riskState !== "ok") return;
   const id = "resumen:" + hoy;
   try { const sn = await db.collection("slack_avisos").doc(id).get(); if (sn.exists) { resumenSlackHecho = hoy; return; } await db.collection("slack_avisos").doc(id).set({ at:hoyMx() }); } catch (_) { return; }
   resumenSlackHecho = hoy;
@@ -3046,9 +3053,15 @@ function todoTasks() {
     if (noContactar[acc] || /@chambas\.ai$/i.test(f.email || "")) return;
     const a = { empresa:ct.empresa || (r && r.empresa) || f.quien || f.email, email:f.email, tel:ct.tel || (r && r.tel) || "", wa:ct.wa || (r && r.wa) || "" };
     const vac = f.vacante && !/sin asignar/i.test(f.vacante) ? f.vacante : (r && r.vacante) || "tu vacante";
+    const intentos = fallidos.filter(x => x.pid === f.pid).map(x => x.cuando).sort();
+    const vidF = r && r.id && (r.payIds || []).includes(f.pid) ? r.id : (r && r.id) || "";
     tasks.push({ key:`pagofallo:${f.pid}:${dia}`, acc, grupo:"Pagos fallidos", tipo:"pagofallo", a, asig:laboralMsg(dia), peso:f.monto,
       head:`Pago fallido de <b>${esc(a.empresa)}</b> · ${esc(vac)}`,
-      lines:[`<span class="tag red">El pago no pasó</span> el ${esc(fmtShort(dia))}, ${esc(f.cuando.slice(11, 16))} · ${money(f.monto)}${f.reintenta ? " · Stripe va a reintentar el cobro" : ""}`, `La suscripción sigue activa (no la canceló)`],
+      lines:[`<span class="tag red">El pago no pasó</span> · ${money(f.monto)}${f.reintenta ? " · Stripe va a reintentar el cobro" : ""}`,
+        `🔁 Último intento de cobro: <b>${esc(fmtShort(dia))}, ${esc(f.cuando.slice(11, 16))}</b>${intentos.length > 1 ? ` · ${intentos.length} intentos fallidos desde el ${esc(fmtShort(intentos[0].slice(0, 10)))}` : ""}`,
+        lineaUltimoPago(f.email),
+        ...(vidF ? [lineaPubRes("v:" + vidF, "su vacante")] : []),
+        `La suscripción sigue activa (no la canceló)`].filter(Boolean),
       msg:o => `Hola, soy ${o} de Chambas 👋 Te escribo porque el pago de tu vacante "${vac}" (${money(f.monto)}) no pasó. ¿Nos ayudas a revisar tu tarjeta o método de pago? Si prefieres, también puedes pagar por transferencia y te comparto los datos. Así tu vacante sigue activa sin interrupciones.` });
   });
   packRows.filter(a => a.status === "past_due" && !a.cae).forEach(a => {
@@ -3056,7 +3069,10 @@ function todoTasks() {
     const dia = a.ini || hoy;
     tasks.push({ key:`pagofallo:plan:${a.sid}:${a.fin || dia}`, acc:a.acc, grupo:"Pagos fallidos", tipo:"pagofallo", a:{ empresa:a.empresa, email:a.email, tel:a.tel, wa:a.wa }, peso:2500,
       head:`Pago fallido de <b>${esc(a.empresa)}</b> · Plan de 5 vacantes`,
-      lines:[`<span class="tag red">Pago vencido</span> del plan de $2,500 · la suscripción sigue activa (no la canceló)`],
+      lines:[`<span class="tag red">Pago vencido</span> del plan de $2,500 · la suscripción sigue activa (no la canceló)`,
+        ...(a.ini ? [`🔁 Se intentó cobrar el <b>${esc(fmtShort(a.ini))}</b> (inicio de su periodo)`] : []),
+        lineaUltimoPago(a.email),
+        ...(/^[0-9a-f-]{36}$/i.test(a.acc || "") ? [lineaPubRes("a:" + a.acc, "sus vacantes")] : [])].filter(Boolean),
       msg:o => `Hola, soy ${o} de Chambas 👋 Te escribo porque el pago de tu plan de 5 vacantes ($2,500) no pasó. ¿Nos ayudas a revisar tu tarjeta o método de pago? Si prefieres, también puedes pagar por transferencia y te comparto los datos.` });
   });
   // 4 y 5) Seguimiento a los 8 y 15 días del periodo de la vacante (el lunes también entra lo que tocaba el fin de semana)
@@ -4106,6 +4122,36 @@ function parseFallidos(text) {
       monto:Number(String(g(/Monto:\s*\$?\s*([\d,\.]+)/i)).replace(/,/g, "")) || 0, reintenta:/reintentar/i.test(b), motivo:g(/Motivo:\s*([^\n]+)/i) });
   });
   return out;
+}
+// resultados de los últimos 30 días de la vacante (o de la cuenta, en planes de 5 vacantes) para usarlos como argumento de renovación
+let pubRes = {}, pubResPend = new Set(), pubResTimer = null;
+function pedirPubRes(clave) { if (!clave || pubRes[clave] || pubResPend.has(clave)) return; pubResPend.add(clave); clearTimeout(pubResTimer); pubResTimer = setTimeout(loadPubRes, 300); }
+async function loadPubRes() {
+  if (!mcp) return;
+  const claves = [...pubResPend]; pubResPend = new Set();
+  const vids = claves.filter(k => k.startsWith("v:")).map(k => k.slice(2)).filter(x => /^[0-9a-f-]{36}$/i.test(x));
+  const accs = claves.filter(k => k.startsWith("a:")).map(k => k.slice(2)).filter(x => /^[0-9a-f-]{36}$/i.test(x));
+  const cols = `COUNT(*)::int post,
+    COUNT(*) FILTER (WHERE i.candidate_commitment='confirmed' OR i.candidate_will_attend IS TRUE)::int conf,
+    COUNT(*) FILTER (WHERE i.attend IS TRUE OR i.attended_by_candidate IS TRUE)::int asist,
+    COUNT(*) FILTER (WHERE i.hired_by_candidate IN ('hired','yes'))::int contr`;
+  const call = async q => { const res = await mcp.callTool(SERVER, TOOL, { query:q, max_rows:2000 }, { cache:{ staleTime:30 * 60 * 1000, gcTime:24 * 3600 * 1000 } }); let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} } return Array.isArray(p) ? p : (p && p.rows) || []; };
+  const nuevos = {};
+  try {
+    if (vids.length) (await call(`SELECT i."vacancyId"::text k, ${cols} FROM interview i WHERE i.deleted_at IS NULL AND i.created_at > NOW() - interval '30 days' AND i."vacancyId" IN (${vids.map(v => `'${v}'`).join(",")}) GROUP BY 1`)).forEach(r => { nuevos["v:" + r.k] = r; });
+    if (accs.length) (await call(`SELECT COALESCE(u."adminId", u.id)::text k, ${cols} FROM interview i JOIN vacancy v ON v.id = i."vacancyId" JOIN "user" u ON u.id = v."userId" WHERE i.deleted_at IS NULL AND i.created_at > NOW() - interval '30 days' AND COALESCE(u."adminId", u.id) IN (${accs.map(v => `'${v}'`).join(",")}) GROUP BY 1`)).forEach(r => { nuevos["a:" + r.k] = r; });
+  } catch (_) {}
+  claves.forEach(k => { pubRes[k] = nuevos[k] || { post:0, conf:0, asist:0, contr:0 }; });
+  render();
+}
+function lineaPubRes(clave, que) {
+  const r = pubRes[clave]; if (!r) { pedirPubRes(clave); return `<span class="muted">Cargando resultados de ${que}…</span>`; }
+  return `📊 Resultados de ${que} (últimos 30 días): <b>${num(r.post)}</b> ${num(r.post) === 1 ? "candidato interesado" : "candidatos interesados"} · <b>${num(r.conf)}</b> ${num(r.conf) === 1 ? "confirmado" : "confirmados"} · <b>${num(r.asist)}</b> ${num(r.asist) === 1 ? "asistió" : "asistieron"} · <b>${num(r.contr)}</b> ${num(r.contr) === 1 ? "contratado" : "contratados"} (según los candidatos)`;
+}
+function lineaUltimoPago(email) {
+  const t = sheetTotales[String(email || "").toLowerCase()];
+  if (!t || !t.ultimo) return sheetState === "ok" ? `<span class="muted">No encontré pagos de este correo en la hoja Revenue</span>` : "";
+  return `💳 Último pago: <b>${esc(fmtShort(t.ultimo))}</b>${t.metodo ? ` · ${esc(t.metodo)}` : ""} · ${t.pagos} ${t.pagos === 1 ? "pago" : "pagos"} en la hoja Revenue`;
 }
 async function loadFallidos(fresh = false) {
   if (!mcp || falloState === "loading") return;
