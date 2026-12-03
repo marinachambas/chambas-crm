@@ -604,29 +604,39 @@ async function loadKapso(fresh = false) {
   kapsoLoading = true; kapsoState = Object.keys(kapso).length ? kapsoState : "loading"; render();
   const since = new Date(Date.now() - KAPSO_DAYS * 864e5); since.setUTCHours(0, 0, 0, 0);
   const next = {};
+  let completo = true, error = null;
+  // cada página se reintenta hasta 3 veces; si una falla, se conserva lo que ya se leyó (antes se perdía todo y no salía ninguna burbuja)
+  const pedir = async (args, intento = 0) => {
+    try { return await mcp.callTool(KAPSO_SERVER, "list_whatsapp_conversations", args, { cache:{ staleTime:15 * 60 * 1000, gcTime:24 * 3600 * 1000, refresh:fresh && intento === 0 } }); }
+    catch (e) { if (intento >= 2) throw e; await new Promise(r => setTimeout(r, Math.min((e && e.retryAfterMs) || 2000 * (intento + 1), 30000))); return pedir(args, intento + 1); }
+  };
   try {
     for (let page = 1; page <= 30; page++) {
-      const args = { phone_number_id:KAPSO_SUPPORT_ID, last_active_after:since.toISOString(), per_page:100, page };
       let res;
-      try { res = await mcp.callTool(KAPSO_SERVER, "list_whatsapp_conversations", args, { cache:{ staleTime:15 * 60 * 1000, gcTime:24 * 3600 * 1000, refresh:fresh } }); }
-      catch (e) { if (e?.retryable) { await new Promise(r => setTimeout(r, Math.min(e.retryAfterMs || 2000, 30000))); res = await mcp.callTool(KAPSO_SERVER, "list_whatsapp_conversations", args, { cache:{ staleTime:15 * 60 * 1000, gcTime:24 * 3600 * 1000, refresh:fresh } }); } else throw e; }
+      try { res = await pedir({ phone_number_id:KAPSO_SUPPORT_ID, last_active_after:since.toISOString(), per_page:100, page }); }
+      catch (e) { completo = false; error = e; break; }
       let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
       const list = Array.isArray(p?.data) ? p.data : [];
       for (const c of list) {
-        const at = c?.kapso?.last_inbound_at; const ph = String(c?.phone_number || "").replace(/\D/g, "");
+        const at = c?.kapso?.last_inbound_at || c?.last_active_at || c?.updated_at; const ph = normPh(c?.phone_number || "");
         if (!at || !ph) continue;
         const cur = next[ph] || { at:"", count:0 };
         cur.count++;
         (cur.convs ||= []).push({ id:c.id, at });
-        if (at > cur.at) { cur.at = at; cur.name = c.contact_name || ""; cur.text = c.kapso.last_message_text || ""; cur.fromThem = c.kapso.last_message_timestamp === at; cur.status = c.status; }
+        if (at > cur.at) { cur.at = at; cur.name = c.contact_name || ""; cur.text = (c.kapso && c.kapso.last_message_text) || ""; cur.fromThem = c.kapso && c.kapso.last_message_timestamp === at; cur.status = c.status; }
         next[ph] = cur;
       }
       if (list.length < 100) break;
     }
-    kapso = next; kapsoState = "ok"; kapsoErr = null;
+    if (Object.keys(next).length || completo) { kapso = { ...(completo ? {} : kapso), ...next }; kapsoState = "ok"; kapsoErr = completo ? null : { code:"parcial", message:(error && (error.code || error.message)) || "" }; }
+    else { kapsoState = "error"; kapsoErr = { code:(error && error.code) || "upstream_error", message:(error && error.message) || "" }; }
   } catch (e) {
     kapsoState = "error"; kapsoErr = { code:e?.code || "upstream_error", message:e?.message || "" };
-  } finally { kapsoLoading = false; render(); }
+  } finally {
+    kapsoLoading = false; render();
+    // si no se pudo leer completo, se vuelve a intentar solo en 2 minutos
+    if (kapsoState === "error" || (kapsoErr && kapsoErr.code === "parcial")) setTimeout(() => loadKapso(true), 2 * 60 * 1000);
+  }
 }
 const kapsoNote = () => {
   if (kapsoState !== "error") return "";
@@ -1042,7 +1052,7 @@ function renderFacturas() {
     body = list.map(x => `<tr>${cli(x)}<td>${esc(fFecha(x.d.req_last || x.d.solicito_at))}</td><td>${esc(fFecha(x.d.no_emitida_at))}${x.d.rfc ? `<div class="vs" style="text-align:left">RFC ${esc(x.d.rfc)}</div>` : ""}</td><td style="text-align:right">${db ? `<button class="end-btn" data-fnoback="${esc(x.wa)}">Regresar</button>` : ""}</td></tr>`);
   } else if (factStage === "emitida") {
     head = ["Cliente", "Emitida", "RFC", ""];
-    body = list.map(x => `<tr>${cli(x)}<td>${esc(fFecha(x.d.emitida_at))}</td><td>${esc(x.d.rfc || "—")}</td><td style="text-align:right">${db ? `<button class="end-btn" data-fback="${esc(x.wa)}">Regresar</button>` : ""}</td></tr>`);
+    body = list.map(x => `<tr>${cli(x)}<td>${esc(fFecha(x.d.emitida_at))}${x.d.factura_id ? `<div class="vs" style="text-align:left">Factura ${esc(String(x.d.factura_id).slice(0, 13))}… · hoja Revenue</div>` : x.d.emitida_by === "To-do" || x.d.origen === "To-do" ? '<div class="vs" style="text-align:left">desde el To-do</div>' : ""}</td><td>${esc(x.d.rfc || "—")}</td><td style="text-align:right">${db ? `<button class="end-btn" data-fback="${esc(x.wa)}">Regresar</button>` : ""}</td></tr>`);
   } else {
     head = ["Cliente", "Solicitó", factStage === "datos" ? "Datos fiscales" : "Lo que pidió", ""];
     body = list.map(x => {
@@ -1063,6 +1073,53 @@ async function setNoEmitida(ph, on) {
   facturas = { ...facturas, [ph]:doc }; render();
   try { await db.collection("facturas").doc(ph).set(doc); toastUndo(on ? "Marcada como no emitida" : "Regresada", () => setNoEmitida(ph, !on)); }
   catch (_) { facturas = { ...facturas, [ph]:prev }; render(); toast("No se guardó. Intenta de nuevo."); }
+}
+// ---------- Cruce con la hoja Revenue (pestaña del mes, columna "ID de factura") ----------
+// si el pago del cliente ya tiene número/ID de factura en la hoja, la factura queda emitida en Facturas y su tarea del To-do queda hecha
+const facHojaDe = (emails, desde) => { const em = new Set((emails || []).map(e => String(e || "").toLowerCase()).filter(Boolean)); if (!em.size) return null;
+  return (sheetVentas || []).filter(v => v.facId && em.has(v.cliente.toLowerCase()) && (!desde || v.d >= desde)).sort((a, b) => String(b.d).localeCompare(String(a.d)))[0] || null; };
+const restaDias = (iso, n) => iso ? ymd(new Date(new Date(String(iso).slice(0, 10) + "T12:00:00").getTime() - n * 864e5)) : "";
+let facHojaCorriendo = false;
+async function facturasDesdeHoja() {
+  if (!db || facHojaCorriendo || !(sheetVentas || []).some(v => v.facId)) return;
+  facHojaCorriendo = true;
+  try {
+    // correos de cada solicitud: los que detectó Kapso + el de la cuenta ligada
+    const correos = {}; Object.entries(facturas).forEach(([ph, d]) => { correos[ph] = [...(d.emails || [])]; });
+    if (riskRows.length) factItems().forEach(x => { if (x.d && x.wa && correos[x.wa]) correos[x.wa].push(x.email); });
+    for (const [ph, d] of Object.entries(facturas)) {
+      if (d.emitida_at && !(d.req_last && d.req_last > d.emitida_at)) continue;
+      const v = facHojaDe(correos[ph], restaDias(d.req_last || d.solicito_at, 40));
+      if (!v) continue;
+      const doc = { ...d, emitida_at:new Date().toISOString(), emitida_by:"hoja Revenue", factura_id:v.facId, factura_hoja:`${v.tab} · fila ${v.fila}`, updatedAt:Date.now() };
+      facturas = { ...facturas, [ph]:doc };
+      try { await db.collection("facturas").doc(ph).set(doc); } catch (_) {}
+    }
+    // tareas de factura del To-do (Emitir factura y avisos de Slack) → hechas
+    const tareas = todoTasks().filter(t => (t.tipo === "fac_emi" || t.tipo === "fac_slack") && todoDocs[t.key] && !todoDocs[t.key].done);
+    for (const t of tareas) {
+      const ph = t.facWa || normPh(t.a.wa);
+      const emitida = facturas[ph] && facturas[ph].emitida_by === "hoja Revenue" && facturas[ph].factura_id;
+      const v = emitida ? { facId:facturas[ph].factura_id } : facHojaDe([t.a.email, ...((facturas[ph] && facturas[ph].emails) || [])], restaDias(creadaDe(todoDocs[t.key]) || localToday(), 40));
+      if (!v) continue;
+      const prev = todoDocs[t.key];
+      const doc = { ...prev, done:true, doneAt:hoyMx(), doneBy:null, doneOwner:ownerOf({ ...t, d:prev }) || prev.owner || null, cierre:`auto: factura ${v.facId} en la hoja Revenue` };
+      todoDocs = { ...todoDocs, [t.key]:doc };
+      try { await db.collection("todo").doc(t.key).set(doc); } catch (_) {}
+    }
+  } finally { facHojaCorriendo = false; render(); }
+}
+// marcar emitida sin aviso (cuando se completa la tarea en el To-do); si no había solicitud en Facturas, se crea ya emitida
+async function emitirDesdeTodo(tk) {
+  if (!db || !tk) return;
+  const ph = tk.facWa || normPh(tk.a.wa); if (!ph) return;
+  const prev = facturas[ph];
+  if (prev && prev.emitida_at && !(prev.req_last && prev.req_last > prev.emitida_at)) return;
+  const ahora = new Date().toISOString();
+  const doc = prev ? { ...prev, emitida_at:ahora, emitida_by:myId || "To-do", no_emitida_at:null, updatedAt:Date.now() }
+    : { tels:[ph], emails:[tk.a.email].filter(Boolean), etapa:"datos", solicito_at:ahora, req_last:ahora, emitida_at:ahora, emitida_by:myId || "To-do", origen:"To-do", updatedAt:Date.now() };
+  facturas = { ...facturas, [ph]:doc }; render();
+  try { await db.collection("facturas").doc(ph).set(doc); } catch (_) { toast("No se guardó en Facturas"); }
 }
 async function setEmitida(ph, on) {
   const prev = facturas[ph]; if (!db || !prev) return;
@@ -3188,7 +3245,7 @@ async function todoToggle(key, done) {
   try { await db.collection("todo").doc(key).set(doc); } catch (_) { todoDocs = { ...todoDocs, [key]:prev }; render(); toast("No se guardó"); return; }
   if (done && tk && (COM_CAT[tk.tipo] || tk.tipo === "reint")) registrarContacto(tk, doneOwner);
   // factura hecha en el To-do = factura emitida en la sección Facturas (y al revés), para que no se haga dos veces
-  if (done && tk && (tk.tipo === "fac_emi" || tk.tipo === "fac_slack") && tk.facWa && facturas[tk.facWa] && !facturas[tk.facWa].emitida_at) setEmitida(tk.facWa, true);
+  if (done && tk && (tk.tipo === "fac_emi" || tk.tipo === "fac_slack" || tk.tipo === "fac_sol")) emitirDesdeTodo(tk);
 }
 async function todoReassign(acc, key) {
   if (!db) return;
@@ -3555,12 +3612,14 @@ function parseVentas(wb, XLSX, Y, M) {
   const head = (grid[0] || []).map(h => norm(h || ""));
   const col = k => head.findIndex(h => h.startsWith(k));
   const cF = col("fecha") >= 0 ? col("fecha") : 0, cC = col("cliente"), cM = col("monto"), cT = col("tipo"), cMe = col("metodo");
+  const cFE = col("facturaemitida"), cID = col("iddefactura") >= 0 ? col("iddefactura") : col("idfactura");
   const out = [];
   for (let i = 1; i < grid.length; i++) {
     const r = grid[i]; if (!r || !r[cC]) continue;
     const d = fechaHoja(r[cF], Y, M);
     if (!d || d.slice(0, 7) !== `${Y}-${String(M).padStart(2, "0")}`) continue;
-    out.push({ d, cliente:String(r[cC]).trim(), monto:num(r[cM]), tipo:String(r[cT] || "").trim(), metodo:cMe >= 0 ? normMetodo(r[cMe]) : "" });
+    out.push({ d, cliente:String(r[cC]).trim(), monto:num(r[cM]), tipo:String(r[cT] || "").trim(), metodo:cMe >= 0 ? normMetodo(r[cMe]) : "",
+      facEstado:cFE >= 0 ? String(r[cFE] || "").trim() : "", facId:cID >= 0 && r[cID] != null ? String(r[cID]).trim() : "", tab:name, fila:i + 1 });
   }
   return out;
 }
@@ -3612,6 +3671,7 @@ async function loadSheet(fresh = false) {
     } catch (_) {}
     const Mp = M === 1 ? 12 : M - 1, Yp = M === 1 ? Y - 1 : Y;
     try { sheetVentas = [...parseVentas(wb, XLSX, Y, M), ...parseVentas(wb, XLSX, Yp, Mp)]; } catch (_) { sheetVentas = []; }
+    setTimeout(() => facturasDesdeHoja(), 0);
   } catch (e) { sheetState = "error"; sheetErr = (e && (e.code || e.message)) || "error"; }
   render();
 }
@@ -4244,7 +4304,7 @@ function subFrom(s, cancel) {
 function waNum(lada, phone) {
   const p = String(phone || "").replace(/\D/g, ""); if (!p) return "";
   const l = String(lada || "52").replace(/\D/g, "") || "52";
-  return p.length > 10 ? p : l + p;
+  return normPh(p.length > 10 ? p : l + p);
 }
 function fmtTel(lada, phone) {
   const p = String(phone || "").replace(/\D/g, ""); if (!p) return "";
@@ -4318,8 +4378,8 @@ function renderInner() {
   segKVistoMarcado = false;
   if (loadState === "loading" && !raw.length) { $("content").innerHTML = skeleton(); return; }
   if (section === "sop") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderSoporte(); return; }
-  if (section === "fact") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderFacturas(); return; }
-  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Días anteriores<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals(); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr") { $("content").innerHTML = renderTodo("atr"); return; } $("content").innerHTML = renderTodo(); return; }
+  if (section === "fact") { if (riskState === "idle") { loadRisk(); return; } if (sheetState === "idle") loadSheet(); $("content").innerHTML = renderFacturas(); return; }
+  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Días anteriores<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (sheetState === "idle") loadSheet(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals(); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr") { $("content").innerHTML = renderTodo("atr"); return; } $("content").innerHTML = renderTodo(); return; }
   if (section === "ins") $("seg").innerHTML = [["canc90", "Cancelaciones · 90 días"], ["canc30", "Cancelaciones · 30 días"], ["cancres", "Cancelaciones · 90 vs 30"], ["resp", "Tiempo de respuesta"], ["clientes", "Clientes"], ["contratados", "Contratados"], ["comunicacion", "Comunicación"]].map(([id, l]) => `<button aria-pressed="${insView === id}" data-insview="${id}">${l}</button>`).join("");
   if (section === "ins") { if (cancDState === "idle") loadCancData(); $("content").innerHTML = insView === "comunicacion" ? renderComunicacion() : insView === "contratados" ? renderContratadosIns() : insView === "clientes" ? renderClientes() : insView === "resp" ? renderRespuesta() : insView === "cancres" ? renderCancResumen() : renderCancelaciones(insView === "canc30" ? 30 : 90); if (openId) renderPanel(); return; }
   if (section === "cal" && calView === "pack") {
