@@ -1267,7 +1267,24 @@ function cargarTodo() {
 // ---------- Alertas del To-do en Slack (canal configurado en Vercel: SLACK_TODO_CHANNEL) ----------
 // · Resumen en la mañana (después de las 9, lunes a viernes) para cada persona: sus tareas de hoy de Revenue y Atención a cliente, por tipo
 // · Alerta inmediata cuando se asigna una tarea nueva de Soporte, Facturación o Vambe, taggeando a quien le tocó
-const SLACK_IDS = { Rodrigo:"U0ASF42KMRV", Berny:"U0B94HNRL8H", Moy:"U0BQXGVKY4U", Aitana:"U0CNT0VBPFH", Ilan:"" };
+const SLACK_IDS = { Rodrigo:"U0ASF42KMRV", Berny:"U0B94HNRL8H", Moy:"U0BQXGVKY4U", Aitana:"U0CNT0VBPFH", Ilan:"", Marina:"U09113TCMU7" };
+// cada vacante nueva en To-do › Por pautar → alerta taggeando a Marina (una vez por solicitud; solo las de hoy)
+let porPautarCorriendo = false;
+async function alertasPorPautar() {
+  if (!db || porPautarCorriendo) return;
+  porPautarCorriendo = true;
+  try {
+    const hoy = localToday();
+    for (const [vid, x] of Object.entries(pautaReq)) {
+      if (x.decision !== "si" || x.estado !== "pendiente" || String(x.at || "").slice(0, 10) < hoy) continue;
+      const id = ("p:" + vid + ":" + String(x.at || "")).replace(/[^\w:.-]/g, "_").slice(0, 200);
+      try { const sn = await db.collection("slack_avisos").doc(id).get(); if (sn.exists) continue; await db.collection("slack_avisos").doc(id).set({ at:hoyMx(), vid }); } catch (_) { continue; }
+      const r = raw.find(v => v.id === vid) || {};
+      const ok = await postSlack(`📣 ${tagSlack("Marina")} hay una vacante nueva en *Por pautar*: *${r.vacante || "vacante"}*${r.empresa ? ` · ${r.empresa}` : ""}${x.por ? ` · la pidió ${x.por === "Berny" ? "Bernardo" : x.por}` : ""}\n<${CRM_URL}|Ver en el To-do › Por pautar>`);
+      if (!ok) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} }
+    }
+  } finally { porPautarCorriendo = false; }
+}
 const SLACK_ALERTA_MACROS = new Set(["Soporte", "Facturación", "Vambe"]);
 const SLACK_RESUMEN_MACROS = new Set(["Revenue", "Atención a cliente"]);
 const CRM_URL = "https://chambas-crm.vercel.app";
@@ -1282,11 +1299,13 @@ async function postSlack(text) {
 // alerta inmediata de una tarea nueva (se llama al crear su registro); se guarda para no mandarla dos veces
 async function alertaTareaNueva(t, owner) {
   if (!db || !owner || !SLACK_ALERTA_MACROS.has(macroDe(t.grupo))) return;
+  // de Vambe solo se avisa cuando el cliente ya quiere pagar
+  if (t.tipo === "vambe" && t.grupo !== "Cliente ya quiere pagar") return;
   const id = "a:" + t.key.replace(/[^\w:.-]/g, "_").slice(0, 200);
   try { const sn = await db.collection("slack_avisos").doc(id).get(); if (sn.exists) return; await db.collection("slack_avisos").doc(id).set({ at:hoyMx(), owner, key:t.key }); } catch (_) { return; }
   const titulo = (TODO_TIPOS[t.tipo] || {}).titulo || t.grupo;
   const detalle = (t.lines || []).map(sinHtml).filter(Boolean).slice(0, 2).join("\n");
-  const liga = t.tipo === "vambe" && t.vambe ? `<${t.vambe}|Abrir chat en Vambe>` : t.a && t.a.wa && kapso[normPh(t.a.wa)] ? `<https://inbox.kapso.ai/projects/${KAPSO_PROJECT}?conversation_id=${encodeURIComponent(kapso[normPh(t.a.wa)].convs.slice().sort((x, y) => (y.at > x.at ? 1 : -1))[0].id)}|Abrir en Kapso>` : "";
+  const liga = t.tipo === "vambe" ? `<${t.vambe || VAMBE_APP}|Abrir chat en Vambe>` : t.a && t.a.wa && kapso[normPh(t.a.wa)] ? `<https://inbox.kapso.ai/projects/${KAPSO_PROJECT}?conversation_id=${encodeURIComponent(kapso[normPh(t.a.wa)].convs.slice().sort((x, y) => (y.at > x.at ? 1 : -1))[0].id)}|Abrir en Kapso>` : "";
   const ok = await postSlack(`🆕 ${tagSlack(owner)} tienes una tarea nueva de *${macroDe(t.grupo)}*${((TODO_MACROS.find(m => m[0] === macroDe(t.grupo)) || [0, []])[1].length > 1) ? ` › ${t.grupo}` : ""} · ${titulo}\n*${sinHtml(t.head || (t.a && t.a.empresa) || "")}*${detalle ? "\n" + detalle : ""}\n${liga ? liga + " · " : ""}<${CRM_URL}|Ver en el To-do>`);
   if (!ok) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} }
 }
@@ -1313,7 +1332,7 @@ async function resumenSlackManana() {
   if (!alguno && slackPostOk === false) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} resumenSlackHecho = ""; }
 }
 // en segundo plano (cada 5 min, mientras alguien tenga el CRM abierto): cargar datos, asignar tareas nuevas (y avisar) y mandar el resumen de la mañana
-setInterval(() => { try { if (!mcp || !db) return; cargarTodo(); if (packState === "ok") todoAssign(todoTasks()); resumenSlackManana(); } catch (_) {} }, 5 * 60 * 1000);
+setInterval(() => { try { if (!mcp || !db) return; cargarTodo(); if (packState === "ok") todoAssign(todoTasks()); resumenSlackManana(); alertasPorPautar(); } catch (_) {} }, 5 * 60 * 1000);
 setTimeout(() => { try { if (mcp && db && packState === "ok") resumenSlackManana(); } catch (_) {} }, 90 * 1000);
 // ---------- Slack #alertas-vambe: alertas de Vambe → To-do de Moy (sección Vambe) ----------
 const VAMBE_CHANNEL = "C0B84JMD22U", VAMBE_DAYS = 14, VAMBE_APP = "https://app.vambeai.com/chat";
@@ -4684,7 +4703,7 @@ async function initDb() {
   db.collection("kapso_ia").onSnapshot(snap => { const d = snap.docs.find(x => x.id === "ultimo"); kIA = d ? d.data() : null; render(); }, () => {});
   db.collection("seg_kapso").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); segK = n; render(); }, () => {});
   db.collection("tickets").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); tkCls = { ...n, ...Object.fromEntries(Object.entries(tkCls).filter(([k, v]) => !n[k] || (n[k].at || 0) < (v.at || 0))) }; render(); }, () => {});
-  db.collection("pauta_req").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); pautaReq = n; render(); }, () => {});
+  db.collection("pauta_req").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); pautaReq = n; render(); setTimeout(alertasPorPautar, 1500); }, () => {});
   db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; render(); }, () => {});
   db.collection("todo").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); todoDocs = n; render(); }, () => {});
   db.collection("no_contactar").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); noContactar = n; render(); }, () => {});
