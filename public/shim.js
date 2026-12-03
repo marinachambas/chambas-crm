@@ -83,7 +83,7 @@
   // ---- sample (Claude)
   const tierOf = o => (o && o.modelTier) || "default";
   const sample = async (input, opts) => { const j = await api("/api/sample", { method:"POST", body:JSON.stringify({ input, tier:tierOf(opts) }) }); if (opts && opts.onText) opts.onText({ text:j.text, delta:j.text }); return { text:j.text, truncated:false }; };
-  sample.json = async (input, opts) => (await api("/api/sample", { method:"POST", body:JSON.stringify({ input, tier:tierOf(opts), json:true }) })).value;
+  sample.json = async (input, opts) => (await api("/api/sample", { method:"POST", body:JSON.stringify({ input, tier:tierOf(opts), json:true, maxTokens:opts && opts.maxTokens }) })).value;
   sample.limits = async () => ({ images:false });
 
   // ---- user
