@@ -2455,11 +2455,18 @@ let pautaReq = {}, todoView = "hoy", todoSub = "seg8";
 let segCsv = {};
 function descargarSegCsv(sub) {
   const nums = segCsv[sub] || []; if (!nums.length) { toast("No hay números para descargar"); return; }
-  const blob = new Blob([nums.join("\n") + "\n"], { type:"text/csv;charset=utf-8" });
+  const cel = v => { const x = String(v == null ? "" : v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+  // formato de Kapso (envíos masivos): UTF-8, primera columna phone_number con código de país (+52…), luego los parámetros del template
+  const cols = ["phone_number", "ejecutivo", "vacante", "postulados", "filtros", "asistencias"];
+  const tel = x => "+" + String(x).replace(/\D/g, "");
+  const texto = typeof nums[0] === "object"
+    ? [cols.join(","), ...nums.map(r => cols.map(c => cel(c === "phone_number" ? tel(r.telefono) : r[c])).join(","))].join("\n") + "\n"
+    : ["phone_number", ...nums.map(tel)].join("\n") + "\n";
+  const blob = new Blob([texto], { type:"text/csv;charset=utf-8" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
   a.download = `whatsapp-${sub === "seg15" ? "seguimiento-15-dias" : "seguimiento-8-dias"}-${localToday()}.csv`;
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-  toast(`Descargado: ${nums.length} ${nums.length === 1 ? "número" : "números"}`);
+  toast(`Descargado: ${nums.length} ${typeof nums[0] === "object" ? (nums.length === 1 ? "vacante" : "vacantes") : (nums.length === 1 ? "número" : "números")}`);
 }
 const TODO_SUBTABS = { "Seguimiento":[["seg8", "Seguimiento 8 días"], ["seg15", "Seguimiento 15 días"]] };
 function pautaCandidatas() {
@@ -3471,10 +3478,15 @@ function renderTodo(mode = "hoy") {
     ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
     ${subHtml}${todoGrupo === "Seguimiento" && mode !== "atr" ? (() => {
       // números de WhatsApp de las tareas abiertas de este seguimiento (respeta el filtro de persona)
-      const nums = [...new Set(show.filter(t => t.grupo === "Seguimiento" && (t.tipoVista || t.tipo) === todoSub && !(t.d && t.d.done)).map(t => normPh(t.a && t.a.wa)).filter(x => x && x.length >= 10))];
-      segCsv[todoSub] = nums;
+      const abiertas = show.filter(t => t.grupo === "Seguimiento" && (t.tipoVista || t.tipo) === todoSub && !(t.d && t.d.done) && normPh(t.a && t.a.wa).length >= 10);
+      const nums = [...new Set(abiertas.map(t => normPh(t.a.wa)))];
+      // 15 días: una fila por vacante con los datos para llenar el mensaje; 8 días: solo números
+      segCsv[todoSub] = todoSub === "seg15"
+        ? [...new Map(abiertas.map(t => { const r = t.vac || {}; return [normPh(t.a.wa) + "|" + (r.id || t.key), { telefono:normPh(t.a.wa), ejecutivo:t.owner || "", empresa:r.empresa || t.a.empresa || "", vacante:r.vacante || "", postulados:num(r.post), filtros:num(r.real), asistencias:num(r.asist) }]; })).values()]
+        : nums;
       const lbl = (subs.find(([k]) => k === todoSub) || [0, ""])[1];
-      return `<div style="margin-top:10px"><button class="end-btn" data-segcsv="${esc(todoSub)}" ${nums.length ? "" : "disabled"}>⬇ Descargar CSV de WhatsApp · ${esc(lbl)} (${nums.length} ${nums.length === 1 ? "número" : "números"})</button></div>`;
+      const n15 = todoSub === "seg15" ? segCsv.seg15.length : 0;
+      return `<div style="margin-top:10px"><button class="end-btn" data-segcsv="${esc(todoSub)}" ${nums.length ? "" : "disabled"}>⬇ Descargar CSV de WhatsApp · ${esc(lbl)} (${todoSub === "seg15" ? `${n15} ${n15 === 1 ? "vacante" : "vacantes"}` : `${nums.length} ${nums.length === 1 ? "número" : "números"}`})</button>${todoSub === "seg15" ? `<div class="small muted" style="margin-top:6px">Columnas: phone_number, ejecutivo, vacante, postulados, filtros, asistencias · plantilla: Hola, soy {ejecutivo} de Chambas 👋 Te comparto cómo va tu vacante "{vacante}" a 15 días: {postulados} postulados, {filtros} candidatos que pasaron tus filtros y {asistencias} asistencias registradas. ¿Cómo te ha ido con las entrevistas? Si quieres, te ayudamos a mejorar los resultados.</div>` : ""}</div>`;
     })() : ""}${diagC}
     ${!db ? `<div class="note">En esta vista no se pueden guardar tareas.</div>` : ""}
     ${html || `<div class="state"><b>${todoFilter === "done" ? "Todavía no hay tareas hechas" : "No hay tareas pendientes"}</b></div>`}
