@@ -2452,6 +2452,15 @@ GROUP BY 1`;
   } catch (_) { histKey = ""; }
 }
 let pautaReq = {}, todoView = "hoy", todoSub = "seg8";
+let segCsv = {};
+function descargarSegCsv(sub) {
+  const nums = segCsv[sub] || []; if (!nums.length) { toast("No hay números para descargar"); return; }
+  const blob = new Blob([nums.join("\n") + "\n"], { type:"text/csv;charset=utf-8" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+  a.download = `whatsapp-${sub === "seg15" ? "seguimiento-15-dias" : "seguimiento-8-dias"}-${localToday()}.csv`;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  toast(`Descargado: ${nums.length} ${nums.length === 1 ? "número" : "números"}`);
+}
 const TODO_SUBTABS = { "Seguimiento":[["seg8", "Seguimiento 8 días"], ["seg15", "Seguimiento 15 días"]] };
 function pautaCandidatas() {
   return raw.filter(r => r.jobType !== "ai_work" && r.dias != null && r.dias >= 18 && (30 - r.dias) > 2 && r.post < 10 && r.asist < 5 && r.contr === 0
@@ -3460,7 +3469,13 @@ function renderTodo(mode = "hoy") {
   return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>
     <div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>
     ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
-    ${subHtml}${diagC}
+    ${subHtml}${todoGrupo === "Seguimiento" && mode !== "atr" ? (() => {
+      // números de WhatsApp de las tareas abiertas de este seguimiento (respeta el filtro de persona)
+      const nums = [...new Set(show.filter(t => t.grupo === "Seguimiento" && (t.tipoVista || t.tipo) === todoSub && !(t.d && t.d.done)).map(t => normPh(t.a && t.a.wa)).filter(x => x && x.length >= 10))];
+      segCsv[todoSub] = nums;
+      const lbl = (subs.find(([k]) => k === todoSub) || [0, ""])[1];
+      return `<div style="margin-top:10px"><button class="end-btn" data-segcsv="${esc(todoSub)}" ${nums.length ? "" : "disabled"}>⬇ Descargar CSV de WhatsApp · ${esc(lbl)} (${nums.length} ${nums.length === 1 ? "número" : "números"})</button></div>`;
+    })() : ""}${diagC}
     ${!db ? `<div class="note">En esta vista no se pueden guardar tareas.</div>` : ""}
     ${html || `<div class="state"><b>${todoFilter === "done" ? "Todavía no hay tareas hechas" : "No hay tareas pendientes"}</b></div>`}
     <div class="foot">Las tareas se generan con los datos del CRM y las tareas nuevas van con ${ASIGNABLES.join(" y ")} (cada cuenta se queda con su ejecutivo; lo que ya tenía Rodrigo se queda con él) · los upsells los atiende Moy · clic en el nombre para reasignar · al marcar la casilla queda como hecha para todo el equipo</div>`;
@@ -4837,6 +4852,7 @@ document.addEventListener("click", e => {
   const cmr_ = t.closest("[data-comr]"); if (cmr_) { comRange = cmr_.dataset.comr; render(); return; }
   if (t.closest("[data-knadd]")) { agregarSugerencia(); return; }
   const kok = t.closest("[data-knok]"); if (kok) { const id = kok.dataset.knok, sel = document.querySelector(`[data-knquien="${id}"]`), quien = (sel && sel.value) || ""; try { localStorage.setItem("crm_autor", quien); } catch (_) {} cambiarNota(id, { estado:"cambio", hechoPor:quien, hechoAt:hoyMx() }); toast(`Pasó a Cambios · resuelto por ${quien}`); return; }
+  const scv_ = t.closest("[data-segcsv]"); if (scv_) { descargarSegCsv(scv_.dataset.segcsv); return; }
   const kv_ = t.closest("[data-kview]"); if (kv_) { kView = kv_.dataset.kview; render(); return; }
   if (t.closest("[data-kiarun]")) { kIAErr = ""; analizarKapso(); return; }
   const kh_ = t.closest("[data-kiahacer]"); if (kh_) { iaAPorHacer(Number(kh_.dataset.kiahacer)); return; }
