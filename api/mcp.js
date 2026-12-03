@@ -2,7 +2,7 @@
 const { requireAuth, send, body } = require("../lib/auth");
 const { callTool } = require("../lib/mcpclient");
 const { exportXlsx } = require("../lib/google");
-const { searchChannel } = require("../lib/slack");
+const { searchChannel, postTodo } = require("../lib/slack");
 const { Pool, types } = require("pg");
 [1082, 1114, 1184].forEach(oid => types.setTypeParser(oid, v => v)); // fechas como texto, igual que antes
 let pool = global.__pgPool;
@@ -58,6 +58,7 @@ module.exports = requireAuth(async (req, res) => {
     } else payload = await callTool(url, hdr, tool, args);
   }
   else if (server === "Slack" && tool === "slack_search_public") payload = await searchChannel(args);
+  else if (server === "Slack" && tool === "crm_post_message") payload = await postTodo(args);
   else if (server === "Slack" && tool === "slack_read_channel") payload = await searchChannel({ query:`in:<#${String(args.channel_id || "").replace(/[^A-Z0-9]/g, "")}>`, after:args.oldest });
   else if (server === "Google Drive" && tool === "download_file_content") {
     const allowedId = process.env.REVENUE_SHEET_ID || "1rzLd59jFMvJgFbDYyaTTnYhOTLYHbeIm8xGx-6btLm4";
