@@ -1228,7 +1228,9 @@ function parseVambe(text) {
       const re = new RegExp(`(?:^|\\n)${lbl}[^:\\n]*:[ \\t]*([\\s\\S]*?)(?=\\n(?:${ETQ.join("|")})[^:\\n]*:|\\n(?:Ver lead|Abrir Vambe|✓|✗)|$)`, "i");
       const m = b.match(re); return m ? m[1].replace(/^\s*>\s?/gm, "").replace(/\n{2,}/g, "\n").trim() : "";
     };
-    const url = (b.match(/Abrir Vambe[^:]*:\s*(https:\/\/app\.vambeai\.com\/[^\s>|)]+)/) || b.match(/(https:\/\/app\.vambeai\.com\/chat[^\s>|)]+)/) || b.match(/(https:\/\/app\.vambeai\.com\/[^\s>|)]+)/) || [])[1] || "";
+    // liga exacta al chat: la que trae el mensaje o el botón "Abrir Vambe" (si el botón solo trae el id del contacto, se arma la liga con ese id)
+    const cid = (b.match(/chatContactId=([0-9a-f-]{36})/i) || b.match(/Abrir Vambe[^:\n]*:[^\n]*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i) || [])[1] || "";
+    const url = cid ? `${VAMBE_APP}?chatContactId=${cid.toLowerCase()}` : ((b.match(/Abrir Vambe[^:\n]*:\s*(https:\/\/app\.vambeai\.com\/[^\s>|)]+)/) || [])[1] || "");
     const lead = campo("Nombre") || campo("Lead");
     const tel = (campo("Telefono") || campo("Teléfono") || campo("Tel") || campo("Número") || campo("Numero")).replace(/[^\d+]/g, "");
     const extra = (b.match(/\n\s*([^\n·]+ · [^\n]+)\n/) || [])[1] || "";
@@ -2951,14 +2953,16 @@ function todoTasks() {
     vbPorLead[k] = { ...x, url:x.url || (prev && prev.url) || "", tel:x.tel || (prev && prev.tel) || "", empresa:x.empresa || (prev && prev.empresa) || "", n:(prev ? prev.n : 0) + 1, quien };
   });
   // la liga del chat de un lead sirve para todas sus alertas
-  const vbUrlPorLead = {}; Object.values(vbPorLead).forEach(x => { if (x.url) vbUrlPorLead[x.quien] = x.url; });
+  const vbUrlPorLead = {}, vbUrlPorNombre = {}, vbTelPorNombre = {};
+  vbAlerts.forEach(x => { const nm = String(x.lead || "").toLowerCase().trim(); if (x.url) { if (normPh(x.tel)) vbUrlPorLead[normPh(x.tel)] = x.url; if (nm) vbUrlPorNombre[nm] = x.url; } if (nm && normPh(x.tel)) vbTelPorNombre[nm] = normPh(x.tel); });
+  Object.values(vbPorLead).forEach(x => { if (x.url) vbUrlPorLead[x.quien] = x.url; });
   Object.values(vbPorLead).forEach(x => {
     const ph = normPh(x.tel);
     const base = `vb:${x.cat}:${x.quien}`;
     const d0 = todoDocs[base];
     const key = d0 && d0.done && d0.doneAt && new Date(x.at) > new Date(isoDeMx(d0.doneAt)) ? `${base}:${x.at.slice(0, 16)}` : base;
     tasks.push({ key, asig:asignacionTicket(x.at) > hoy ? hoy : asignacionTicket(x.at), acc:"vb:" + x.quien, fixedOwner:"Moy", grupo:x.cat, tipo:"vambe", peso:-(Date.now() - new Date(x.at)) / 36e5,
-      vambe:x.url || vbUrlPorLead[x.quien] || "",
+      vambe:x.url || vbUrlPorLead[x.quien] || vbUrlPorNombre[String(x.lead || "").toLowerCase().trim()] || (vbTelPorNombre[String(x.lead || "").toLowerCase().trim()] && vbUrlPorLead[vbTelPorNombre[String(x.lead || "").toLowerCase().trim()]]) || "",
       a:{ empresa:x.empresa || x.lead || (ph ? "+" + ph : ""), email:/@/.test(x.lead) ? x.lead : "", tel:ph ? "+" + ph : "", wa:ph },
       head:`<b>${esc(x.lead || x.empresa || "+" + ph)}</b>${x.empresa && x.lead ? ` · ${esc(x.empresa)}` : ""} · ${esc(x.cat)}${x.n > 1 ? ` <span class="muted">(${x.n} alertas)</span>` : ""}`,
       lines:[`${esc(fechaHora(x.at))} · <span class="muted">#alertas-vambe</span>${x.llamada ? ` · Llamada: <b>${esc(x.llamada)}</b>` : ""}${x.extra ? ` · ${esc(x.extra)}` : ""}`,
