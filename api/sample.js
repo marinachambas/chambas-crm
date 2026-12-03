@@ -4,12 +4,12 @@ const MODELS = { quick:process.env.ANTHROPIC_MODEL_QUICK || "claude-haiku-5-5", 
 module.exports = requireAuth(async (req, res) => {
   if (req.method !== "POST") return send(res, 405, { error:"method" });
   if (!process.env.ANTHROPIC_API_KEY) throw new Error("Falta ANTHROPIC_API_KEY");
-  const { input, tier = "default", json = false } = await body(req);
+  const { input, tier = "default", json = false, maxTokens } = await body(req);
   const messages = Array.isArray(input) ? input : [{ role:"user", content:String(input || "") }];
   if (JSON.stringify(messages).length > 60000) return send(res, 413, { error:"muy_grande" });
   if (json) messages[messages.length - 1] = { ...messages[messages.length - 1], content:messages[messages.length - 1].content + "\n\nResponde únicamente con JSON válido, sin texto adicional ni bloques de código." };
   const r = await fetch("https://api.anthropic.com/v1/messages", { method:"POST", headers:{ "x-api-key":process.env.ANTHROPIC_API_KEY, "anthropic-version":"2023-06-01", "content-type":"application/json" },
-    body:JSON.stringify({ model:MODELS[tier] || MODELS.default, max_tokens:1200, messages }) });
+    body:JSON.stringify({ model:MODELS[tier] || MODELS.default, max_tokens:Math.min(Math.max(Number(maxTokens) || 1200, 200), 4000), messages }) });
   const j = await r.json();
   if (!r.ok) return send(res, r.status === 429 ? 429 : 502, { error:r.status === 429 ? "rate_limited" : "anthropic", message:JSON.stringify(j).slice(0, 300) });
   const text = (j.content || []).filter(c => c.type === "text").map(c => c.text).join("");
