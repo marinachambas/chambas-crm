@@ -3358,6 +3358,8 @@ function renderTickets() {
     ${kp("sindueno", "Sin clasificar", sinDueno, "#e03e3e")}
     ${kp("Rodrigo", "Rodrigo", porO("Rodrigo"), "var(--text)")}
     ${kp("Berny", "Bernardo", porO("Berny"), "var(--text)")}
+    ${kp("Aitana", "Aitana", porO("Aitana"), "var(--text)")}
+    ${kp("Ilan", "Ilan", porO("Ilan"), "var(--text)")}
     ${kp("Moy", "Moy", porO("Moy"), "var(--text)")}
     ${kp("Bot", "Bot", porBot, "var(--text)")}
     ${kp("resequipo", "Resueltos por el equipo", resEq, "#0f7b6c")}
@@ -3366,7 +3368,7 @@ function renderTickets() {
   </div>`;
   const mots = `<div class="small muted" style="letter-spacing:.04em;margin:14px 0 6px">MOTIVOS Y SEÑALES · POR QUÉ NOS BUSCAN</div><div class="tk-grid">${TK_MOT.map(([k, l, col]) => `<button class="tk-kpi tk-mot${tkFiltro === "m:" + k ? " on" : ""}" style="border-top:3px solid ${col}" data-tkf="m:${k}"><div class="tk-kl">${l}</div><div class="tk-kv" style="color:${col}">${rows.filter(t => t.mot.includes(k)).length}</div></button>`).join("")}</div>`;
   const f = tkFiltro;
-  const list = rows.filter(t => !f || f === "all" || f === "noop" ? true : f === "facpend" ? (t.c && t.c.motivos.includes("facturacion") && !t.c.resuelto) : f === "sindueno" ? !t.owner : f === "Rodrigo" || f === "Berny" || f === "Moy" || f === "Bot" ? t.owner === f : f === "resequipo" ? (t.c && t.c.resuelto && t.c.equipo) : f === "resbot" ? (t.c && t.c.resuelto && !t.c.equipo) : f.startsWith("m:") ? t.mot.includes(f.slice(2)) : true)
+  const list = rows.filter(t => !f || f === "all" || f === "noop" ? true : f === "facpend" ? (t.c && t.c.motivos.includes("facturacion") && !t.c.resuelto) : f === "sindueno" ? !t.owner : ["Rodrigo", "Berny", "Aitana", "Ilan", "Moy", "Bot"].includes(f) ? t.owner === f : f === "resequipo" ? (t.c && t.c.resuelto && t.c.equipo) : f === "resbot" ? (t.c && t.c.resuelto && !t.c.equipo) : f.startsWith("m:") ? t.mot.includes(f.slice(2)) : true)
     .sort((a, b) => String(b.activo).localeCompare(String(a.activo)));
   const motLbl = Object.fromEntries(TK_MOT.map(([k, l, c]) => [k, [l.replace(/^[^\wÁÉÍÓÚáéíóúñÑ]+\s*/, ""), c]]));
   const body = list.slice(0, 300).map(t => `<tr>
@@ -3382,7 +3384,7 @@ function renderTickets() {
     : sinCls ? `<div class="note">${sinCls} ${sinCls === 1 ? "ticket sin clasificar" : "tickets sin clasificar"}. ${sample ? `<button class="linkbtn" data-tkcls>Clasificar ahora</button> · también se clasifican al picar Actualizar.` : "Pica Actualizar para clasificarlos."}</div>` : "";
   return `${head}${kpis}${mots}${note}
     ${list.length ? `<div class="tablewrap" style="margin-top:14px"><table style="min-width:1000px"><thead><tr><th><button>Cliente</button></th><th><button>Dueño</button></th><th><button>Motivo</button></th><th><button>Estado</button></th><th><button>Resumen</button></th><th><button>Creado</button></th></tr></thead><tbody>${body}</tbody></table></div>` : `<div class="state"><b>No hay tickets en este filtro</b></div>`}
-    <div class="foot">Cada conversación con el número de Soporte en Kapso es un ticket · dueño: Moy si quiere comprar más · Rodrigo o Bernardo (el ejecutivo de la cuenta; si no tiene, al azar y fijo) si pide hablar con una persona o quiere cancelar · el Bot en todo lo demás · motivos y “resuelto por equipo o bot” los clasifica Claude leyendo la conversación · reincidente = escribió más de una vez en el rango · clic en un recuadro para filtrar</div>`;
+    <div class="foot">Cada conversación con el número de Soporte en Kapso es un ticket · dueño: Moy si quiere comprar más · si pide hablar con una persona o quiere cancelar: hasta el 2 dic el ejecutivo de la cuenta; desde el 3 dic se reparte parejo entre Bernardo y Aitana, y desde el 7 dic también Ilan · el Bot en todo lo demás · motivos y “resuelto por equipo o bot” los clasifica Claude leyendo la conversación · reincidente = escribió más de una vez en el rango · clic en un recuadro para filtrar</div>`;
 }
 
 // ---------- Renovaciones desde la hoja "Revenue" (fuente de verdad del equipo) ----------
