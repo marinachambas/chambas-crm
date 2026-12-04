@@ -3551,7 +3551,19 @@ function renderTodo(mode = "hoy") {
   const groups = {};
   const subs = TODO_SUBTABS[todoGrupo];
   if (subs && !subs.some(([k]) => k === todoSub)) todoSub = subs[0][0];
-  const subHtml = subs ? `<div class="seg2 todo-gtabs sel-${selCol}">${subs.map(([k, l]) => `<button aria-pressed="${todoSub === k}" data-todosub="${k}">${l}<span class="n">${show.filter(t => t.grupo === todoGrupo && (t.tipoVista || t.tipo) === k).length}</span></button>`).join("")}</div>` : "";
+  // en Seguimiento 8 / 15 días el número es cuántos WhatsApps trae el CSV de hoy (con el filtro de persona); si alguien ya respondió se agrega aparte
+  const segCsvN = k => {
+    const hoy = localToday();
+    if (!esDiaHab(hoy) || !segSnap || segSnapDia !== hoy) return 0;
+    const filas = (segSnap[k] || []).filter(x => !TODO_FILTRO_PERSONAS.includes(todoFilter) || x.owner === todoFilter);
+    return k === "seg15" ? new Set(filas.map(x => x.telefono + "|" + x.vacante)).size : new Set(filas.map(x => x.telefono)).size;
+  };
+  const subN = k => {
+    const tareas = show.filter(t => t.grupo === todoGrupo && (t.tipoVista || t.tipo) === k).length;
+    if (k !== "seg8" && k !== "seg15") return `<span class="n">${tareas}</span>`;
+    return `<span class="n" title="WhatsApps en el CSV de hoy">${segCsvN(k)}</span>${tareas ? `<span class="n" style="color:#0f7b6c" title="clientes que respondieron">· ${tareas} ${tareas === 1 ? "respuesta" : "respuestas"}</span>` : ""}`;
+  };
+  const subHtml = subs ? `<div class="seg2 todo-gtabs sel-${selCol}">${subs.map(([k, l]) => `<button aria-pressed="${todoSub === k}" data-todosub="${k}">${l}${subN(k)}</button>`).join("")}</div>` : "";
   show.filter(t => t.grupo === todoGrupo && (!subs || (t.tipoVista || t.tipo) === todoSub)).forEach(t => { ((groups[t.grupo] ||= {})[t.tipo] ||= []).push(t); });
   const item = t => {
     const a = t.a, d = t.d, isDone = d && d.done;
