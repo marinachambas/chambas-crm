@@ -1326,6 +1326,12 @@ async function postSlack(text) {
   catch (e) { if (e && /herramienta_no_permitida|no_permitida|SLACK_TODO_CHANNEL|not_in_channel|missing_scope/i.test(String(e.code || e.message || ""))) slackPostOk = false; return false; }
 }
 // alerta inmediata de una tarea nueva (se llama al crear su registro); se guarda para no mandarla dos veces
+// tareas que salieron después del corte (8 pm, viernes 5 pm o fin de semana): su alerta sale el día que les toca
+function alertasDiferidas() {
+  if (!db) return;
+  const hoy = localToday(); if (!esDiaHab(hoy)) return;
+  todoTasks().forEach(t => { const d = todoDocs[t.key]; if (!d || d.done || d.eliminada || !d.owner || creadaDe(d) !== hoy || String(d.creada || "").slice(0, 10) >= hoy) return; alertaTareaNueva(t, d.owner); });
+}
 async function alertaTareaNueva(t, owner) {
   if (!db || !owner || !SLACK_ALERTA_MACROS.has(macroDe(t.grupo))) return;
   // de Vambe solo se avisa cuando el cliente ya quiere pagar
@@ -1349,7 +1355,7 @@ async function resumenSlackManana() {
   try { const sn = await db.collection("slack_avisos").doc(id).get(); if (sn.exists) { resumenSlackHecho = hoy; return; } await db.collection("slack_avisos").doc(id).set({ at:hoyMx() }); } catch (_) { return; }
   resumenSlackHecho = hoy;
   const tasks = todoTasks().map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && t.d.done) && SLACK_RESUMEN_MACROS.has(macroDe(t.grupo)))
-    .filter(t => !(t.d && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoy))).filter(visibleHoy);
+    .filter(t => !(t.d && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoy))).filter(t => (t.d && t.d.done) || !(diaTarea(t) > hoy)).filter(visibleHoy);
   tasks.forEach(t => { t.owner = ownerOf(t); });
   let alguno = false;
   for (const o of TODO_FILTRO_PERSONAS) {
@@ -1363,7 +1369,7 @@ async function resumenSlackManana() {
   if (!alguno && slackPostOk === false) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} resumenSlackHecho = ""; }
 }
 // en segundo plano (cada 5 min, mientras alguien tenga el CRM abierto): cargar datos, asignar tareas nuevas (y avisar) y mandar el resumen de la mañana
-setInterval(() => { try { if (!mcp || !db) return; cargarTodo(); if (packState === "ok") todoAssign(todoTasks()); resumenSlackManana(); alertasPorPautar(); cargarSegSnap(); guardarPronostico(); } catch (_) {} }, 5 * 60 * 1000);
+setInterval(() => { try { if (!mcp || !db) return; cargarTodo(); if (packState === "ok") todoAssign(todoTasks()); resumenSlackManana(); alertasPorPautar(); cargarSegSnap(); guardarPronostico(); alertasDiferidas(); } catch (_) {} }, 5 * 60 * 1000);
 setTimeout(() => { try { if (mcp && db && packState === "ok") resumenSlackManana(); } catch (_) {} }, 90 * 1000);
 // ---------- Slack #alertas-vambe: alertas de Vambe → To-do de Moy (sección Vambe) ----------
 const VAMBE_CHANNEL = "C0B84JMD22U", VAMBE_DAYS = 14, VAMBE_APP = "https://app.vambeai.com/chat";
@@ -3480,8 +3486,8 @@ async function todoAssign(tasks) {
       snap:{ grupo:t.grupo, head:txt(t.head) || `Contactar a ${t.a.empresa || t.a.email || ""}`, line:txt((t.lines || [])[0]).slice(0, 200), empresa:t.a.empresa || "", email:t.a.email || "", tel:t.a.tel || "", wa:t.a.wa || "" } };
     todoDocs = { ...todoDocs, [t.key]:doc };
     try { await db.collection("todo").doc(t.key).set(doc); } catch (_) {}
-    // alerta en Slack solo para tareas que salen hoy (las de días pasados no se avisan)
-    if (!t.asig || t.asig >= localToday()) alertaTareaNueva(t, owner);
+    // alerta en Slack solo para tareas que salen hoy (las de días pasados no se avisan; las que salen después del corte se avisan el día que les toca)
+    if ((!t.asig || t.asig >= localToday()) && creadaDe(doc) <= localToday()) alertaTareaNueva(t, owner);
   }
   todoAssigning = false;
   render();
@@ -3527,15 +3533,27 @@ const diasEntre = (a, b, ok) => { if (!a || !b || b <= a) return 0; let n = 0; c
 const diasHabiles = (a, b) => diasEntre(a, b, esDiaHab);
 const diasHabilesTipo = (tipo, a, b) => diasEntre(a, b, TIPOS_MSG.has(tipo) ? esDiaMsg : esDiaHab);
 const laboralTipo = (tipo, f) => TIPOS_MSG.has(tipo) ? laboralMsg(f) : laboral(f);
-const creadaDe = d => d && d.asig ? String(d.asig).slice(0, 10) : laboralTipo(d && d.tipo, String((d && d.creada) || "").slice(0, 10));
+// horario de corte (hora de CDMX): lo que sale de lunes a jueves después de las 8 pm pasa al día siguiente;
+// el viernes después de las 5 pm, sábado y domingo pasa al lunes
+const fechaCorte = ts => {
+  const t = String(ts || ""), f = t.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}/.test(f)) return f;
+  const h = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(t) ? Number(t.slice(11, 13)) : 0;
+  const w = new Date(f + "T12:00:00").getDay();
+  const pasa = (w >= 1 && w <= 4 && h >= 20) || (w === 5 && h >= 17);
+  return laboral(pasa ? ymd(new Date(new Date(f + "T12:00:00").getTime() + 864e5)) : f);
+};
+const creadaDe = d => d && d.asig ? String(d.asig).slice(0, 10) : laboralTipo(d && d.tipo, fechaCorte((d && d.creada) || ""));
+// día en que le toca a alguien una tarea (si todavía no tiene registro, como si saliera ahorita)
+const diaTarea = t => t.d ? creadaDe(t.d) : t.asig ? String(t.asig).slice(0, 10) : laboralTipo(t.tipo, fechaCorte(hoyMx()));
 // hoy se pueden ver las tareas con mensajes a clientes? (no en viernes, sábado ni domingo)
 const hoyMsg = () => esDiaMsg(localToday());
-// soporte: viernes hasta las 4 pm y entre semana hasta las 8 pm; después pasa al siguiente día hábil
+// soporte: viernes hasta las 5 pm y entre semana hasta las 8 pm; después pasa al siguiente día hábil
 function asignacionTicket(iso) {
   if (!iso) return localToday();
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone:"America/Mexico_City", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", hour12:false }).formatToParts(new Date(iso)).map(x => [x.type, x.value]));
   const d = `${p.year}-${p.month}-${p.day}`, h = Number(p.hour === "24" ? 0 : p.hour), w = new Date(d + "T12:00:00").getDay();
-  const corte = w === 5 ? 16 : 20;
+  const corte = w === 5 ? 17 : 20;
   const base = (esDiaHab(d) && h >= corte) ? ymd(new Date(new Date(d + "T12:00:00").getTime() + 864e5)) : d;
   return laboral(base);
 }
@@ -3893,7 +3911,7 @@ function renderTodo(mode = "hoy") {
   setTimeout(() => todoAssign(tasks), 0);
   const q = query.trim().toLowerCase();
   const hoyD = localToday();
-  const base = (mode === "atr" ? todoAtrasadas() : tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && !t.d.done && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoyD)))).filter(t => (t.d && t.d.done) || visibleHoy(t));
+  const base = (mode === "atr" ? todoAtrasadas() : tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && !t.d.done && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoyD))).filter(t => (t.d && t.d.done) || !(diaTarea(t) > hoyD))).filter(t => (t.d && t.d.done) || visibleHoy(t));
   const withDoc = base.filter(t => !q || `${t.a.empresa} ${t.a.email}`.toLowerCase().includes(q));
   const open = withDoc.filter(t => !(t.d && t.d.done));
   const done = mode === "atr" ? [] : withDoc.filter(t => t.d && t.d.done);
