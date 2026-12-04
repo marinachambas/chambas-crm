@@ -1653,11 +1653,22 @@ function renderResumen() {
   const rows = (useSheet ? sheetToRenov(renovMeta.wk0, w1) : prepRenov(renovRows, renovMeta.wk0 || "", w1)).map(x => { const e = renovEstado(x); return { ...x, _e:e, _p:renovProb(x, e) }; })
     .filter(x => !q || `${x.empresa} ${x.detalle}`.toLowerCase().includes(q));
   const hoy = (renovMeta.ahora || "").slice(0, 10) || localToday();
+  // Real del día = lo que se cobró ese día (aunque su renovación venciera antes); Máximo posible / Esperado = lo que vence ese día
+  const pagadoEn = (x, d) => x._e === "renovado" && String(x.renov_at || "").slice(0, 10) === d;
+  const realDe = (s0, d) => { const ps = rows.filter(x => pagadoEn(x, d)); return { ...s0, renovado:ps.reduce((a, x) => a + (x.paid != null ? x.paid : x.amount), 0), nRen:ps.length }; };
+  // lo que se tiene que renovar hoy (vence hoy) y, aparte, lo que se cobró hoy pero vencía otro día
   const today = rows.filter(x => x.due === hoy);
   const t = renovSum(today);
+  const otrosHoy = rows.filter(x => pagadoEn(x, hoy) && x.due !== hoy)
+    .concat((posibleMes(hoy.slice(0, 7)).extra || []).filter(v => v.d === hoy).map(v => ({ empresa:roCuenta(v.cliente).empresa || v.cliente, email:normEmail(v.cliente), paid:v.monto, amount:v.monto, due:"", fuera:true })));
+  const cobradoHoyDeHoy = today.filter(x => pagadoEn(x, hoy)).reduce((a, x) => a + (x.paid != null ? x.paid : x.amount), 0);
+  const cobradoOtros = otrosHoy.reduce((a, x) => a + (x.paid != null ? x.paid : x.amount), 0);
+  const bloqueOtros = otrosHoy.length || cobradoHoyDeHoy ? `<div class="ro-card" style="margin-top:12px"><div class="ro-card-h"><b>Se cobró hoy de otros días</b><span class="small muted">para que cuadre con el sheet</span></div>
+    ${otrosHoy.length ? `<div class="today-list">${otrosHoy.map(x => `<div class="tl-row"><div class="tl-name"><div class="v-name">${esc(x.empresa || x.email || "—")}</div><div class="v-co">${x.fuera ? "Renovación que no estaba en el Posible" : x.due < hoy ? `Su renovación vencía el ${esc(fmtShort(x.due))}: se cobró hoy, ${diasEntre(x.due, hoy, () => true)} ${diasEntre(x.due, hoy, () => true) === 1 ? "día" : "días"} tarde` : `Su renovación vence el ${esc(fmtShort(x.due))}: la pagó antes`}</div></div><div class="tl-amt good">${money(x.paid != null ? x.paid : x.amount)}</div><div class="tl-p"></div></div>`).join("")}</div>` : '<div class="small muted">Hoy no se cobró nada de otros días.</div>'}
+    <div class="small" style="margin-top:8px">Cobrado hoy en el sheet: <b class="good">${money(cobradoHoyDeHoy + cobradoOtros)}</b> = ${money(cobradoHoyDeHoy)} de lo que vencía hoy + ${money(cobradoOtros)} de otros días</div></div>` : "";
   const days = Array.from({ length:7 }, (_, i) => { const d = new Date(renovMeta.wk0 + "T12:00:00"); d.setDate(d.getDate() + i); return ymd(d); });
   const w = renovSum(rows);
-  const perDay = days.map(d => ({ d, ...renovSum(rows.filter(x => x.due === d)) }));
+  const perDay = days.map(d => ({ d, ...realDe(renovSum(rows.filter(x => x.due === d)), d) }));
   // gráfica hoy
   const maxT = Math.max(1, t.esperado);
   const bar = (label, v, color) => `<div class="hb"><div class="hb-l">${label}</div><div class="hb-track"><div class="hb-fill" style="width:${Math.max(0, Math.min(100, v / maxT * 100))}%;background:${color}"></div></div><div class="hb-v">${money(v)}</div></div>`;
@@ -1700,7 +1711,7 @@ function renderResumen() {
         <div class="tm-v">${money(t.pronostico)}</div>
         <div class="tm-s">Máximo posible por renovar hoy <b>${money(t.esperado)}</b></div>
         <div class="tm-s">Real posible por renovar <b>${money(t.esperado - t.cancelado)}</b>${t.cancelado ? ` <span class="muted">(máximo − ${money(t.cancelado)} cancelado)</span>` : ""}</div>
-        <div class="tm-s" style="margin-top:4px">Real (ya cobrado) <b class="good">${money(t.renovado)}</b> · ${t.nRen} de ${t.n} ${t.n === 1 ? "cliente" : "clientes"}</div>
+        <div class="tm-s" style="margin-top:4px">Real (ya cobrado de lo de hoy) <b class="good">${money(t.renovado)}</b> · ${t.nRen} de ${t.n} ${t.n === 1 ? "renovación" : "renovaciones"}</div>
         <div class="tm-bar" title="${esc(`Real ${money(t.renovado)} de ${money(t.esperado)} máximo posible · Esperado ${money(t.pronostico)}`)}"><div class="tm-fill${t.renovado >= t.pronostico && t.pronostico > 0 ? " over" : ""}" style="width:${t.esperado ? Math.min(100, t.renovado / t.esperado * 100) : 0}%"></div><span class="tm-dot" style="left:${t.esperado ? Math.min(100, t.pronostico / t.esperado * 100) : 0}%"></span></div>
         <div class="tm-legend"><span>$0</span><span><i class="tm-dot-i"></i>Esperado ${money(t.pronostico)}${t.renovado >= t.pronostico && t.pronostico > 0 ? " · ✅ ya lo cruzamos" : ""}</span><span>${money(t.esperado)}</span></div>
       </div>
@@ -1711,6 +1722,7 @@ function renderResumen() {
         return `<div class="tl-row${done ? " struck" : ""}${x._e === "cancelada" || x._e === "cerrada" ? " dim" : ""}"><div class="tl-name"><div class="tl-who">${contactBtns(x)}<div style="min-width:0"><div class="v-name">${esc(x.empresa || "—")}</div><div class="v-co">${esc(x.detalle)} ${metodoTag(x.metodo)}</div></div></div></div><div class="tl-amt">${money(x.amount)}</div><div class="tl-p ${pPct < 15 ? "zero" : pPct < 30 ? "low" : "good"}" title="Probabilidad de renovación">${pPct}%</div><span class="tag ${col}">${x._e === "renovado" ? "✓ " : ""}${lbl}</span></div>`;
       }).join("") : `<div class="muted" style="padding:12px">No hay renovaciones programadas para hoy</div>`}</div>
     </div>
+    ${bloqueOtros}
     <div class="today-cards">
       <div class="kpi"><div class="kpi-l">Máximo posible hoy</div><div class="kpi-v">${money(t.esperado)}</div><div class="kpi-s">${t.n} ${t.n === 1 ? "renovación" : "renovaciones"} · fijo</div></div>
       <div class="kpi clickable" data-cancelhoy role="button" tabindex="0" title="Ver clientes que cancelaron"><div class="kpi-l">Real posible <span class="muted">· ver cancelaciones ›</span></div><div class="kpi-v">${money(t.esperado - t.cancelado)}</div><div class="kpi-s">${t.cancelado ? `máximo − <b class="zero">${money(t.cancelado)}</b> cancelado<br>` + motivosHoy.map(([m, c]) => `${esc(m)} (${c})`).join("<br>") : "nadie canceló"}</div></div>
