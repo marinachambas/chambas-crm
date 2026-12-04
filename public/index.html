@@ -1292,7 +1292,7 @@ function cargarTodo() {
   if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals();
 }
 // ---------- Alertas del To-do en Slack (canal configurado en Vercel: SLACK_TODO_CHANNEL) ----------
-// · Resumen en la mañana (todos los días, desde las 6 am, una sola vez) para cada persona: sus tareas de hoy de Revenue y Atención a cliente, por tipo
+// · Resumen de lunes a viernes a las 8 am (una sola vez) para cada persona: todas sus tareas asignadas de hoy, por tipo
 // · Alerta inmediata cuando se asigna una tarea nueva de Soporte, Facturación o Vambe, taggeando a quien le tocó
 const SLACK_IDS = { Rodrigo:"U0ASF42KMRV", Berny:"U0B94HNRL8H", Moy:"U0BQXGVKY4U", Aitana:"U0CNT0VBPFH", Marina:"U09113TCMU7" };
 // cada vacante nueva en To-do › Por pautar → alerta taggeando a Marina (una vez por solicitud; solo las de hoy)
@@ -1305,7 +1305,7 @@ async function alertasPorPautar() {
     for (const [vid, x] of Object.entries(pautaReq)) {
       if (x.decision !== "si" || x.estado !== "pendiente" || String(x.at || "").slice(0, 10) < hoy) continue;
       const id = ("p:" + vid + ":" + String(x.at || "")).replace(/[^\w:.-]/g, "_").slice(0, 200);
-      try { const sn = await db.collection("slack_avisos").doc(id).get(); if (sn.exists) continue; await db.collection("slack_avisos").doc(id).set({ at:hoyMx(), vid }); } catch (_) { continue; }
+      if (!(await reservarAviso(id, { at:hoyMx(), vid }))) continue;
       let r = raw.find(v => v.id === vid) || (fichas[vid] ? { vacante:fichas[vid].vacante || fichas[vid].puesto, empresa:fichas[vid].empresa } : null);
       if ((!r || !r.vacante) && /^[0-9a-f-]{36}$/i.test(vid) && mcp) {
         try { const res = await mcp.callTool(SERVER, TOOL, { query:`SELECT COALESCE(vs.title, v.name) vacante, c.name empresa FROM vacancy v LEFT JOIN company c ON c.id = v."companyId" LEFT JOIN vacancy_structured vs ON vs.vacancy_id::text = v.id::text WHERE v.id = '${vid}' LIMIT 1`, max_rows:1 }, { cache:{ staleTime:3600 * 1000, gcTime:24 * 3600 * 1000 } }); let p2 = res.payload; if (typeof p2 === "string") { try { p2 = JSON.parse(p2); } catch (_) {} } const row = Array.isArray(p2) ? p2[0] : null; if (row) r = { vacante:row.vacante, empresa:row.empresa }; } catch (_) {}
@@ -1323,6 +1323,16 @@ const CRM_URL = "https://chambas-crm.vercel.app";
 const tagSlack = o => SLACK_IDS[o] ? `<@${SLACK_IDS[o]}>` : `*${o === "Berny" ? "Bernardo" : o}*`;
 const sinHtml = x => String(x || "").replace(/<br\s*\/?>/g, " ").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, " ").trim();
 let slackPostOk = true;
+// reserva un aviso de forma atómica en el servidor (si ya lo reservó otra compu o pestaña, no se manda otra vez)
+async function reservarAviso(id, data) {
+  const ref = db.collection("slack_avisos").doc(id);
+  if (typeof ref.claim === "function") { try { return await ref.claim(data); } catch (_) { return false; } }
+  try { const sn = await ref.get(); if (sn.exists) return false; await ref.set(data); return true; } catch (_) { return false; }
+}
+// hora de CDMX (0-23)
+const horaMx = () => Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(new Date())) % 24;
+// horario laboral para alertas: lunes a jueves 8 am – 8 pm, viernes 8 am – 5 pm
+const enHorarioAlertas = () => { const hoy = localToday(), w = new Date(hoy + "T12:00:00").getDay(), h = horaMx(); return esDiaHab(hoy) && h >= 8 && (w === 5 ? h < 17 : h < 20); };
 async function postSlack(text) {
   if (!mcp || !slackPostOk) return false;
   try { await mcp.callTool(SLACK_SERVER, "crm_post_message", { text }, { cache:{ staleTime:0, gcTime:0, refresh:true } }); return true; }
@@ -1331,6 +1341,7 @@ async function postSlack(text) {
 // alerta inmediata de una tarea nueva (se llama al crear su registro); se guarda para no mandarla dos veces
 // tareas que salieron después del corte (8 pm, viernes 5 pm o fin de semana): su alerta sale el día que les toca
 function alertasDiferidas() {
+  return; // ya no: lo que sale fuera de horario va en el resumen de las 8 am
   if (!db) return;
   const hoy = localToday(); if (!esDiaHab(hoy)) return;
   todoTasks().forEach(t => { const d = todoDocs[t.key]; if (!d || d.done || d.eliminada || !d.owner || creadaDe(d) !== hoy || String(d.creada || "").slice(0, 10) >= hoy) return; alertaTareaNueva(t, d.owner); });
@@ -1339,8 +1350,10 @@ async function alertaTareaNueva(t, owner) {
   if (!db || !owner || !SLACK_ALERTA_MACROS.has(macroDe(t.grupo))) return;
   // de Vambe solo se avisa cuando el cliente ya quiere pagar
   if (t.tipo === "vambe" && t.grupo !== "Cliente ya quiere pagar") return;
+  // solo durante el día (L-J 8 am – 8 pm, V 8 am – 5 pm); lo que sale fuera de horario va en el resumen de las 8 am
+  if (!enHorarioAlertas()) return;
   const id = "a:" + t.key.replace(/[^\w:.-]/g, "_").slice(0, 200);
-  try { const sn = await db.collection("slack_avisos").doc(id).get(); if (sn.exists) return; await db.collection("slack_avisos").doc(id).set({ at:hoyMx(), owner, key:t.key }); } catch (_) { return; }
+  if (!(await reservarAviso(id, { at:hoyMx(), owner, key:t.key }))) return;
   const titulo = (TODO_TIPOS[t.tipo] || {}).titulo || t.grupo;
   const detalle = (t.lines || []).map(sinHtml).filter(Boolean).slice(0, 2).join("\n");
   const liga = t.tipo === "vambe" ? `<${t.vambe || VAMBE_APP}|Abrir chat en Vambe>` : t.a && t.a.wa && kapso[normPh(t.a.wa)] ? `<https://inbox.kapso.ai/projects/${KAPSO_PROJECT}?conversation_id=${encodeURIComponent(kapso[normPh(t.a.wa)].convs.slice().sort((x, y) => (y.at > x.at ? 1 : -1))[0].id)}|Abrir en Kapso>` : "";
@@ -1349,24 +1362,25 @@ async function alertaTareaNueva(t, owner) {
   const ok = await postSlack(`🆕 ${tagSlack(owner)} tienes una tarea nueva de *${macroDe(t.grupo)}*${extra.length ? ` (cc ${extra.join(" ")})` : ""}${((TODO_MACROS.find(m => m[0] === macroDe(t.grupo)) || [0, []])[1].length > 1) ? ` › ${t.grupo}` : ""} · ${titulo}\n*${sinHtml(t.head || (t.a && t.a.empresa) || "")}*${detalle ? "\n" + detalle : ""}\n${liga ? liga + " · " : ""}<${CRM_URL}|Ver en el To-do>`);
   if (!ok) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} }
 }
-// resumen de la mañana: lo manda la primera compu con el CRM abierto después de las 6 am, una vez al día
+// resumen de la mañana: de lunes a viernes a las 8 am (lo manda la primera compu con el CRM abierto después de las 8), una vez al día, con todas las tareas asignadas
 let resumenSlackHecho = "";
 async function resumenSlackManana() {
   const hoy = localToday(), ahora = new Date(), hora = Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(ahora));
-  if (!db || resumenSlackHecho === hoy || hora < 6 || packState !== "ok" || riskState !== "ok") return;
+  if (!db || resumenSlackHecho === hoy || !esDiaHab(hoy) || horaMx() < 8 || packState !== "ok" || riskState !== "ok") return;
   const id = "resumen:" + hoy;
-  try { const sn = await db.collection("slack_avisos").doc(id).get(); if (sn.exists) { resumenSlackHecho = hoy; return; } await db.collection("slack_avisos").doc(id).set({ at:hoyMx() }); } catch (_) { return; }
+  if (!(await reservarAviso(id, { at:hoyMx() }))) { resumenSlackHecho = hoy; return; }
   resumenSlackHecho = hoy;
-  const tasks = todoTasks().map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && t.d.done) && SLACK_RESUMEN_MACROS.has(macroDe(t.grupo)))
+  const tasks = todoTasks().map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && t.d.done) && !(t.d && t.d.eliminada))
     .filter(t => !(t.d && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoy))).filter(t => (t.d && t.d.done) || !(diaTarea(t) > hoy)).filter(visibleHoy);
   tasks.forEach(t => { t.owner = ownerOf(t); });
   let alguno = false;
   for (const o of TODO_FILTRO_PERSONAS) {
     if (!activaEn(o, hoy)) continue;
+    if (o === "Rodrigo") { const n = roPendientes(); if (n) { const ok = await postSlack(`☀️ Buenos días ${tagSlack(o)}, para hoy tienes *${n}* ${n === 1 ? "tarea" : "tareas"} en Everyday\n<${CRM_URL}|Abrir el To-do>`); alguno = alguno || ok; } continue; }
     const mias = tasks.filter(t => t.owner === o); if (!mias.length) continue;
     const porTipo = {}; mias.forEach(t => { const k = `${macroDe(t.grupo)} › ${(TODO_TIPOS[t.tipo] || {}).titulo || t.grupo}`; porTipo[k] = (porTipo[k] || 0) + 1; });
     const lineas = Object.entries(porTipo).sort((a, b) => b[1] - a[1]).map(([k, n]) => `• *${n}* ${n === 1 ? "tarea" : "tareas"} de ${k}`);
-    const ok = await postSlack(`☀️ Buenos días ${tagSlack(o)}, para hoy tienes *${mias.length}* ${mias.length === 1 ? "tarea" : "tareas"} de Revenue y Atención a cliente:\n${lineas.join("\n")}\n<${CRM_URL}|Abrir el To-do>`);
+    const ok = await postSlack(`☀️ Buenos días ${tagSlack(o)}, para hoy tienes *${mias.length}* ${mias.length === 1 ? "tarea asignada" : "tareas asignadas"}:\n${lineas.join("\n")}\n<${CRM_URL}|Abrir el To-do>`);
     alguno = alguno || ok;
   }
   if (!alguno && slackPostOk === false) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} resumenSlackHecho = ""; }

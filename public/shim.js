@@ -72,6 +72,7 @@
             async set(data) { cols[name].docs = { ...cols[name].docs, [id]:data }; const j = await api("/api/db", { method:"POST", body:JSON.stringify({ op:"set", col:name, id, data }) }); cols[name].ver = j.ver; cols[name].listeners.forEach(l => l.cb(snap(name))); },
             async update(patch) { const cur = cols[name].docs[id] || {}; return this.set({ ...cur, ...patch }); },
             async delete() { const d = { ...cols[name].docs }; delete d[id]; cols[name].docs = d; const j = await api("/api/db", { method:"POST", body:JSON.stringify({ op:"delete", col:name, id }) }); cols[name].ver = j.ver; cols[name].listeners.forEach(l => l.cb(snap(name))); },
+            async claim(data) { const j = await api("/api/db", { method:"POST", body:JSON.stringify({ op:"claim", col:name, id, data }) }); if (j.claimed) { cols[name].docs = { ...cols[name].docs, [id]:data }; cols[name].ver = j.ver; } return !!j.claimed; },
             async acquire(o = {}) { return api("/api/db", { method:"POST", body:JSON.stringify({ op:"acquire", col:name, id, holder:o.holder, ttlMs:o.ttlMs }) }); },
           };
         },
