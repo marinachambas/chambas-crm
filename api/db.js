@@ -30,6 +30,13 @@ module.exports = requireAuth(async (req, res) => {
       await cmd("HSET", "col:" + col, id, json); const ver = await cmd("INCR", "ver:" + col);
       return send(res, 200, { ok:true, ver });
     }
+    // claim: guarda el documento solo si no existe (atómico); sirve para no mandar dos veces la misma alerta desde varias compus
+    if (op === "claim") {
+      const json = JSON.stringify(b.data ?? null);
+      const r = await cmd("HSETNX", "col:" + col, id, json);
+      if (Number(r) === 1) { const ver = await cmd("INCR", "ver:" + col); return send(res, 200, { claimed:true, ver }); }
+      return send(res, 200, { claimed:false });
+    }
     if (op === "delete") { await cmd("HDEL", "col:" + col, id); const ver = await cmd("INCR", "ver:" + col); return send(res, 200, { ok:true, ver }); }
     if (op === "acquire") {
       const ttl = Math.min(Math.max(Number(b.ttlMs) || 60000, 1000), 600000);
