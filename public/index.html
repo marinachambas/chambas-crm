@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 3.2 · ChambasAI</title>
+<title>Growth 3.3 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -290,6 +290,8 @@ tr.daytoday td{background:var(--hover)}
 .ro-stack div{display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:600;min-width:2px}
 .ro-leg{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:6px;font-size:12.5px}
 .ro-leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.ro-cli{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ro-flag{margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(224,62,62,.07);max-width:380px;display:flex;flex-direction:column;gap:4px}
 .ro-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:0 16px}
 .nbadge{display:inline-block;min-width:18px;padding:0 6px;margin-left:6px;border-radius:10px;background:#2383e2;color:#fff;font-size:11px;font-weight:600;line-height:18px;text-align:center}
 .plus-btn{height:24px;padding:0 9px;border-radius:6px;border:1px solid #2383e2;background:var(--bg);color:#2383e2;font-size:12.5px;font-weight:600;line-height:22px;cursor:pointer;flex:none;white-space:nowrap}
@@ -486,7 +488,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 3.2</h1>
+    <h1 id="app-name">Growth 3.3</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -3663,6 +3665,71 @@ function renderRoEveryday() {
     ${atr.length ? `<details class="ro-box" open><summary><b>Pendientes de días anteriores</b> <span class="zero">· ${atr.length}</span></summary>${atr.map(fila).join("")}</details>` : ""}
     <div class="foot">“Actualizar el sheets de renovaciones” sale de lunes a viernes con la fecha de hace dos días (máximo 48 h de retraso); el lunes cubre hasta el sábado · “Revisar atrasadas” aparece sola cuando Aitana o Berny tienen tareas con 2 o más días hábiles de atraso · con el botón + agregas tareas de una vez o diarias</div>`;
 }
+// ---------- Renovaciones del paquete de $2,500 (bimestral) ----------
+// Fuente principal: las suscripciones de créditos en la base (Stripe): periodo de 2 meses, renovaciones cobradas y cancelaciones.
+// Los que pagan por transferencia/Oxxo (sin suscripción) se calculan con su último pago de $2,500 + 2 meses.
+let subs2500 = null, subs2500State = "idle";
+const SUBS_SQL = `SELECT lower(trim(o.email)) email, s.owner_user_id::text acc, s.status, s.cancel_at_period_end cae, COALESCE(s.amount,0)::float amount,
+ to_char(s.created_at AT TIME ZONE 'America/Mexico_City','YYYY-MM-DD') creada,
+ to_char(s.current_period_start AT TIME ZONE 'America/Mexico_City','YYYY-MM-DD') ini,
+ to_char(s.current_period_end AT TIME ZONE 'America/Mexico_City','YYYY-MM-DD') fin,
+ to_char(s.canceled_at AT TIME ZONE 'America/Mexico_City','YYYY-MM-DD') cancel_d,
+ (SELECT json_agg(json_build_object('d', to_char(l.created_at AT TIME ZONE 'America/Mexico_City','YYYY-MM-DD'), 'm', COALESCE((l.metadata->>'amount_paid')::float,0)) ORDER BY l.created_at)::text FROM subscription_credit_ledger l WHERE l.account_id = s.id AND ((l.reason = 'subscription_renewal' AND COALESCE(l.metadata->>'billing_reason','') IN ('subscription_cycle','subscription_update')) OR l.reason = 'early_renewal') AND COALESCE((l.metadata->>'amount_paid')::float,0) > 0 AND l.created_at > NOW() - interval '200 days') rens
+FROM subscription_credit_accounts s JOIN "user" o ON o.id = s.owner_user_id
+WHERE s.status NOT IN ('incomplete','incomplete_expired')`;
+async function loadSubs2500(fresh = false) {
+  if (!mcp || subs2500State === "loading" || (subs2500State === "ok" && !fresh)) return;
+  subs2500State = "loading";
+  try {
+    const res = await mcp.callTool(SERVER, TOOL, { query:SUBS_SQL, max_rows:3000 }, { cache:{ staleTime:15 * 60 * 1000, gcTime:24 * 3600 * 1000, refresh:fresh } });
+    let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
+    if (!Array.isArray(p)) throw 0;
+    subs2500 = p.filter(x => x.email && !/@chambas\.ai$/i.test(x.email)).map(x => { let r = x.rens; if (typeof r === "string") { try { r = JSON.parse(r); } catch (_) { r = []; } } return { ...x, amount:num(x.amount) || 2500, rens:(r || []).map(z => ({ d:z.d, m:num(z.m) })) }; });
+    subs2500State = "ok";
+  } catch (_) { subs2500State = "error"; }
+  render();
+}
+const finDeMes = ym => { const [y, m] = ym.split("-").map(Number); return ymd(new Date(y, m, 0)); };
+function renov2500Mes(ym) {
+  if (subs2500State !== "ok" || !subs2500) return null;
+  const m0 = ym + "-01", m1 = finDeMes(ym), en = d => d && d >= m0 && d <= m1;
+  const hojaMes = (sheetRenovMes && sheetRenovMes[ym]) || [];
+  const noRenueva = new Set(hojaMes.filter(x => x.estatus === "NO RENUEVA").map(x => normEmail(x.cliente)));
+  const ventas = (sheetVentas3 || []);
+  const out = [], conSub = new Set();
+  subs2500.forEach(s => {
+    const em = normEmail(s.email); conSub.add(em);
+    if (Math.abs(s.amount - 2500) > 1) return;
+    const ren = s.rens.filter(r => en(r.d)).pop();
+    const venta = ventas.filter(v => normEmail(v.cliente) === em && en(v.d) && /renovaci/i.test(v.tipo)).pop();
+    const base = { cliente:em, monto:2500, metodo:"Stripe", fuente:"stripe", sub:s, nota:"" };
+    if (ren) out.push({ ...base, d:ren.d, estatus:"PAGADO", pagado:ren.m || 2500 });
+    else if (venta) out.push({ ...base, d:venta.d, estatus:"PAGADO", pagado:venta.monto });
+    else if (s.status === "past_due" && en(s.ini)) out.push({ ...base, d:s.ini, estatus:"", fallo:true, nota:"Stripe intentó cobrar y no pasó" });
+    else if (s.status === "active" && en(s.ini) && s.ini !== s.creada) out.push({ ...base, d:s.ini, estatus:"PAGADO", pagado:s.amount });
+    else if (en(s.fin)) {
+      const cancelo = s.status === "canceled" || s.cae;
+      out.push({ ...base, d:s.fin, estatus:cancelo || noRenueva.has(em) ? "NO RENUEVA" : "", nota:cancelo ? `Canceló en Stripe${s.cancel_d ? ` el ${fmtShort(s.cancel_d)}` : ""}` : "" });
+    }
+  });
+  // sin suscripción en la base (transferencia / Oxxo): último pago de $2,500 + 2 meses
+  const manual = new Map();
+  Object.values(sheetRenovMes || {}).flat().filter(x => x.monto === 2500).forEach(x => { const em = normEmail(x.cliente); if (!conSub.has(em) && /@/.test(em)) { const m = manual.get(em) || { filas:[] }; m.filas.push(x); manual.set(em, m); } });
+  ventas.filter(v => v.monto >= 2400 && v.monto <= 2600).forEach(v => { const em = normEmail(v.cliente); if (!conSub.has(em) && /@/.test(em) && !manual.has(em)) manual.set(em, { filas:[] }); });
+  manual.forEach((m, em) => {
+    const pagos = ventas.filter(v => normEmail(v.cliente) === em && v.monto >= 2400 && v.monto <= 2600).map(v => v.d).sort();
+    const met = (m.filas.find(f => f.metodo) || {}).metodo || metodoDe(em) || "";
+    const base = { cliente:em, monto:2500, metodo:met, fuente:"hoja", nota:"" };
+    const pagoMes = ventas.filter(v => normEmail(v.cliente) === em && en(v.d) && /renovaci/i.test(v.tipo) && v.monto >= 1000).map(v => v.d).sort().pop();
+    if (pagoMes) { out.push({ ...base, d:pagoMes, estatus:"PAGADO", pagado:2500 }); return; }
+    let ref = pagos.filter(d => d < m0).pop() || m.filas.map(f => f.orig).filter(Boolean).sort().pop() || "";
+    if (!ref) return;
+    let next = sumaMeses(ref, 2), i = 0;
+    while (next < m0 && i++ < 12) next = sumaMeses(next, 2);
+    if (en(next)) out.push({ ...base, d:next, estatus:noRenueva.has(em) ? "NO RENUEVA" : "", nota:`Último pago ${fmtShort(ref)} (transferencia/manual)` });
+  });
+  return out;
+}
 // --- $2,500 ---
 // correo de la hoja tal cual, sin espacios ni punto final (p. ej. "…@lpqmexico.com.mx.")
 const normEmail = e => String(e || "").trim().toLowerCase().replace(/[.,;\s]+$/, "");
@@ -3670,7 +3737,7 @@ let ro2500 = {}, roAsignados = {}, roCuentasDb = {}, roCuentasKey = "", roCuenta
 // el correo de la hoja Revenue es con el que se creó la cuenta en Chambas: se busca directo en la base (cuenta principal, empresa, teléfono y vacantes recientes)
 async function loadRoCuentas() {
   if (!mcp || !sheetRenovMes) return;
-  const emails = [...new Set(Object.values(sheetRenovMes).flat().map(x => normEmail(x.cliente)).filter(e => /^[^\s'"@]+@[^\s'"@]+$/.test(e)))].sort();
+  const emails = [...new Set(Object.values(sheetRenovMes).flat().map(x => normEmail(x.cliente)).concat((subs2500 || []).map(x => normEmail(x.email))).filter(e => /^[^\s'"@]+@[^\s'"@]+$/.test(e)))].sort();
   const key = emails.join(",");
   if (!emails.length || key === roCuentasKey) return;
   roCuentasKey = key; roCuentasState = "loading";
@@ -3701,7 +3768,8 @@ function roCuenta(email) {
   const p = packRows.find(z => (z.email || "").toLowerCase() === k);
   const a = r ? riskByAcc[r.acc] : riskRows.find(z => (z.email || "").toLowerCase() === k);
   const b = roCuentasDb[normEmail(email)];
-  return { acc:(p && p.acc) || (r && r.acc) || (a && a.acc) || (b && b.acc) || "", empresa:(r && r.empresa) || (p && p.empresa) || (a && a.empresa) || (b && b.empresa) || email, pack:p || null, db:b || null };
+  const wa = (b && b.wa) || (p && p.wa) || (r && r.wa) || (a && a.wa) || "", tel = (b && b.tel) || (p && p.tel) || (r && r.tel) || (a && a.tel) || "";
+  return { acc:(p && p.acc) || (r && r.acc) || (a && a.acc) || (b && b.acc) || "", empresa:(r && r.empresa) || (p && p.empresa) || (a && a.empresa) || (b && b.empresa) || email, pack:p || null, db:b || null, wa, tel };
 }
 // ¿se intentó cobrar y no pasó? (plan vencido en el sistema o aviso de pago fallido en Slack desde la compra)
 function roFallo(email, pack, compra) {
@@ -3710,6 +3778,24 @@ function roFallo(email, pack, compra) {
   const f = (fallidos || []).filter(x => String(x.email || "").toLowerCase() === k && String(x.cuando || "").slice(0, 10) >= compra).map(x => String(x.cuando).slice(0, 10)).sort();
   return f.length ? `Cobro fallido el ${fmtShort(f[f.length - 1])}${f.length > 1 ? ` (${f.length} intentos)` : ""}` : "";
 }
+// 🚩 en Kapso: ticket clasificado como queja / quiere cancelar / problema de cobro, conversación "molesto" o último mensaje del cliente con señales de alerta
+const RO_FLAG_RE = /no funciona|no sirve|no jala|no (quiero|voy a|vamos a|pienso) renovar|no renov|cancel|dar de baja|darme de baja|reembols|devoluci|molest|enojad|mal servicio|p[eé]simo|no me (han )?llega|ning[uú]n candidato|no hay candidatos|no llegan candidatos|estafa|fraude|queja|no me sirvi|no estoy satisfech|cobr(aron|o) (de m[aá]s|doble)/i;
+function roBanderas(wa) {
+  const ph = normPh(wa || ""); if (!ph) return [];
+  const out = [];
+  const lbl = { quejas:"Queja", cancelar:"Quiere cancelar", cobro:"Problema de cobro" };
+  const tel = {}; (tkRows || []).forEach(t => { tel[t.id] = t.ph; });
+  Object.entries(tkCls || {}).forEach(([id, c]) => {
+    if ((c.ph || tel[id]) !== ph) return;
+    const ms = (c.motivos || []).filter(m => lbl[m]);
+    if (ms.length) out.push({ tipo:ms.map(m => lbl[m]).join(" · "), texto:c.resumen || "", at:c.hasta || c.pide_at || "" });
+  });
+  const rs = resumenes[ph];
+  if (rs && rs.estado === "molesto" && rs.texto && !out.some(o => o.texto === rs.texto)) out.push({ tipo:"Cliente molesto", texto:rs.texto, at:"" });
+  const k = kapso[ph];
+  if (k && k.fromThem && k.text && RO_FLAG_RE.test(k.text)) out.push({ tipo:"Último mensaje", texto:k.text, at:k.at || "" });
+  return out;
+}
 const roFechaEf = x => (ro2500[roKey(x)] && ro2500[roKey(x)].fecha) || x.d;
 function roCaso(x) {
   const hoy = localToday(), info = ro2500[roKey(x)] || {}, d = info.fecha || x.d;
@@ -3717,10 +3803,10 @@ function roCaso(x) {
   let owner = (c.acc && (ejecCuentaEn(c.acc, d <= hoy ? d : hoy) || (accOwner[c.acc] && ejecValido(accOwner[c.acc].owner) && accOwner[c.acc].owner))) || "";
   // las que no tienen a nadie: con Aitana (desde el 4 dic)
   const sinNadie = !owner; if (sinNadie) owner = "Aitana";
-  const compra = sumaMeses(x.d, -1);
+  const compra = sumaMeses(x.d, -2); // el paquete de $2,500 es bimestral
   const docs = Object.entries(todoDocs).filter(([, dd]) => c.acc && dd.acc === c.acc && !dd.eliminada && (creadaDe(dd) || "") >= compra);
   const hechas = docs.filter(([, dd]) => dd.done), ult = hechas.map(([, dd]) => String(dd.doneAt || "")).sort().pop() || "";
-  let venta = roVentaRenov(x.cliente, d);
+  let venta = x.pagado ? { monto:x.pagado, d:x.d, tipo:"Renovación" } : roVentaRenov(x.cliente, d);
   // si en la hoja dice "Pagó $1,160…" en el comentario, es renovación con paquete menor
   const mNota = String(x.nota || "").match(/pag[oó]\s*\$\s*([\d,\.]+)/i);
   if (!venta && x.estatus === "PAGADO" && mNota) { const m = num(mNota[1].replace(/,/g, "")); if (m > 0) venta = { monto:m, d, tipo:"Renovación (comentario)" }; }
@@ -3731,10 +3817,11 @@ function roCaso(x) {
   const pubs = c.db ? c.db.vacs.filter(p => p >= compra).length : c.acc && pubsAcc[c.acc] ? [...new Set(pubsAcc[c.acc])].filter(p => p >= compra).length : null;
   const cupo = (c.pack && c.pack.cupo) || 5;
   const metodo = x.metodo || metodoDe(x.cliente) || ((sheetTotales[String(x.cliente).toLowerCase()] || {}).metodo) || "";
-  return { ...x, ...c, key:roKey(x), d, dHoja:x.d, editada:!!info.fecha && info.fecha !== x.d, owner, sinNadie, compra, total:docs.length, hechas:hechas.length, ult, venta, renovo, menor, perdido, perdidoManual:!!info.perdido, est, pubs, cupo, metodo, fallo:renovo ? "" : roFallo(x.cliente, c.pack, compra), tipos:[...new Set(docs.map(([, dd]) => (dd.snap && dd.snap.grupo) || dd.tipo))] };
+  return { ...x, ...c, key:roKey(x), d, dHoja:x.d, editada:!!info.fecha && info.fecha !== x.d, owner, sinNadie, compra, total:docs.length, hechas:hechas.length, ult, venta, renovo, menor, perdido, perdidoManual:!!info.perdido, est, pubs, cupo, metodo, fallo:renovo ? "" : x.fallo ? `Cobro fallido el ${fmtShort(x.d)}` : roFallo(x.cliente, c.pack, compra), nota:x.nota || "", tipos:[...new Set(docs.map(([, dd]) => (dd.snap && dd.snap.grupo) || dd.tipo))] };
 }
 function roCasos2500(ini, fin) {
-  return Object.values(sheetRenovMes || {}).flat().filter(x => x.monto === 2500).map(roCaso).filter(c => c.d >= ini && c.d <= fin)
+  const meses = [...new Set([ini.slice(0, 7), fin.slice(0, 7)])];
+  return meses.flatMap(m => renov2500Mes(m) || []).map(roCaso).filter(c => c.d >= ini && c.d <= fin)
     .sort((a, b) => a.d.localeCompare(b.d) || a.empresa.localeCompare(b.empresa));
 }
 // cuentas del CRM sin ejecutivo → se le asignan a Aitana (una sola vez por cuenta)
@@ -3754,7 +3841,9 @@ async function roGuardar2500(key, cambio) {
 // gráfica: de lo que debería renovar en $2,500 este mes, qué ya se perdió, qué sigue pendiente y qué renovó ($2,500 o paquete menor)
 function roGrafMes() {
   const ym = localToday().slice(0, 7), nomM = MESES_L[Number(ym.slice(5)) - 1];
-  const casos = (sheetRenovMes[ym] || []).filter(x => x.monto === 2500).map(roCaso);
+  const lista = renov2500Mes(ym);
+  if (!lista) return `<div class="ro-card"><div class="small muted">Leyendo las suscripciones de $2,500…</div></div>`;
+  const casos = lista.map(roCaso);
   if (!casos.length) return "";
   const cat = [
     ["Renovó $2,500", "#4dab9a", c => c.renovo && !c.menor, c => (c.venta ? c.venta.monto : 2500)],
@@ -3772,12 +3861,13 @@ function roGrafMes() {
   return `<div class="ro-card"><div class="ro-card-h"><b>Renovaciones de $2,500 de ${esc(nomM)}</b><span class="small muted">${tot} clientes · ${money(totM)} posibles</span></div>
     <div class="small" style="margin-top:6px">En # de clientes</div>${barra(g, x => x.n, tot, nf)}${leyenda(g, x => x.n, tot, nf)}
     <div class="small" style="margin-top:12px">En $</div>${barra(gm, x => x.m, totM, money)}${leyenda(gm, x => x.m, totM, money)}
-    <div class="small muted" style="margin-top:6px">Perdido = marcado con el botón “Perdido” o “NO RENUEVA” en la hoja · paquete menor = su renovación en la hoja Revenue fue por menos de $2,500 (la diferencia sale aparte en $)</div></div>`;
+    <div class="small muted" style="margin-top:6px">Solo las renovaciones que caen en ${esc(nomM)}: el paquete de $2,500 es bimestral, así que se toma la fecha de renovación de su suscripción en Stripe (base de Chambas); los que pagan por transferencia, su último pago de $2,500 + 2 meses · perdido = canceló en Stripe, “NO RENUEVA” en la hoja o marcado con el botón “Perdido” · paquete menor = renovó por menos de $2,500 (la diferencia sale aparte en $)</div></div>`;
 }
 function renderRo2500() {
   if (sheetState === "idle") loadSheet();
-  loadPubsAcc(); loadRoCuentas();
+  loadPubsAcc(); loadRoCuentas(); loadSubs2500();
   if (sheetState === "loading" && !sheetRenovMes) return skeleton();
+  if (subs2500State !== "ok" && subs2500State !== "error") return skeleton();
   if (sheetState === "error") return `<div class="state"><b>No se pudo leer la hoja de Revenue</b><button data-sheetretry>Intentar de nuevo</button></div>`;
   const hoy = localToday(), dow = new Date(hoy + "T12:00:00").getDay();
   const ini = sumaDias(sumaDias(hoy, -((dow + 1) % 7)), roWeekOff * 7), fin = sumaDias(ini, 6);
@@ -3788,12 +3878,12 @@ function renderRo2500() {
   const porO = ["Aitana", "Berny"].map(o => { const m = casos.filter(c => c.owner === o); return `<div class="kpi"><div class="kpi-l">${tag(o, OWNER_COLOR[o] || "gray")}</div><div class="kpi-v">${m.length}</div><div class="kpi-s">${m.filter(c => c.hechas).length} contactadas · ${m.filter(c => c.renovo).length} renovaron</div></div>`; }).join("");
   const filas = casos.map(c => `<tr>
       <td>${sem(c.est[1])}</td>
-      <td><b>${esc(c.empresa)}</b>${c.empresa !== c.cliente ? `<div class="small muted">${esc(c.cliente)}</div>` : ""}</td>
+      <td><div class="ro-cli"><b>${esc(c.empresa)}</b>${waBtn({ wa:c.wa, tel:c.tel })}${kapsoBtn(c.wa)}</div>${c.empresa !== c.cliente ? `<div class="small muted">${esc(c.cliente)}</div>` : ""}${(() => { const fl = roBanderas(c.wa); return fl.length ? `<div class="ro-flag">${fl.slice(0, 2).map(f => `<div><span class="tag red">🚩 ${esc(f.tipo)}</span>${f.at ? ` <span class="muted small">${esc(fmtShort(String(f.at).length > 10 ? mxDate(f.at) : String(f.at).slice(0, 10)))}</span>` : ""}${f.texto ? ` <span class="small">“${esc(String(f.texto).slice(0, 140))}${String(f.texto).length > 140 ? "…" : ""}”</span>` : ""}</div>`).join("")}</div>` : ""; })()}</td>
       <td style="white-space:nowrap"><input type="date" class="ro-date" data-rofecha="${esc(c.key)}" value="${esc(c.d)}" ${db ? "" : "disabled"} aria-label="Fecha de renovación">${c.editada ? `<div class="small muted">en la hoja: ${esc(fmtShort(c.dHoja))} · <button class="linkbtn small" data-rofechareset="${esc(c.key)}">regresar</button></div>` : ""}</td>
       <td>${tag(c.owner, OWNER_COLOR[c.owner] || "gray")}${!c.acc && roCuentasState === "ok" ? '<div class="small zero">correo no registrado en Chambas</div>' : ""}</td>
       <td>${c.metodo ? metodoTag(c.metodo) : '<span class="muted small">—</span>'}${c.fallo ? `<div><span class="tag red">${esc(c.fallo)}</span></div>` : ""}</td>
       <td class="num">${c.pubs == null ? '<span class="muted">—</span>' : `<b class="${c.pubs ? "" : "zero"}">${c.pubs}/${c.cupo}</b>`}</td>
-      <td><span class="tag ${c.est[1] === "yellow" ? "orange" : c.est[1]}">${esc(c.est[0])}</span></td>
+      <td><span class="tag ${c.est[1] === "yellow" ? "orange" : c.est[1]}">${esc(c.est[0])}</span>${c.nota ? `<div class="small muted">${esc(c.nota)}</div>` : ""}</td>
       <td class="small">${c.total ? `<b>${c.hechas}</b> de ${c.total} hechas${c.ult ? `<div class="muted">último contacto ${esc(fmtShort(c.ult.slice(0, 10)))}</div>` : ""}${c.tipos.length ? `<div class="muted">${esc(c.tipos.slice(0, 3).join(", "))}</div>` : ""}` : '<span class="muted">sin tareas desde que compró</span>'}</td>
       <td>${c.renovo ? "" : `<button class="plus-btn${c.perdidoManual ? " on" : ""}" data-roperdido="${esc(c.key)}" ${db ? "" : "disabled"} title="${c.perdidoManual ? "Quitar de perdidos" : "Marcar esta renovación como perdida"}">${c.perdidoManual ? "✓ Perdido" : "Perdido"}</button>`}</td>
     </tr>`).join("");
@@ -3801,7 +3891,7 @@ function renderRo2500() {
     <div class="ro-week"><button class="linkbtn" data-roweek="-1">‹ Semana anterior</button><b>Sábado ${esc(fmtShort(ini))} – viernes ${esc(fmtShort(fin))}</b>${roWeekOff ? ` <button class="linkbtn" data-roweek="0">Esta semana</button>` : ' <span class="tag blue">esta semana</span>'}<button class="linkbtn" data-roweek="1">Semana siguiente ›</button></div>
     <div class="kpis" style="margin-top:12px">${kpiN("Renovaciones $2,500", casos.length)}${porO}${kpiN(`${sem("green")} Renovaron`, cnt("green"))}${kpiN(`${sem("yellow")} Contactadas`, cnt("yellow"))}${kpiN(`${sem("red")} Sin contacto`, cnt("red"))}${kpiN(`${sem("gray")} Perdidas`, cnt("gray"))}</div>
     ${casos.length ? `<div class="tablewrap" style="margin-top:16px"><table style="min-width:1040px"><thead><tr><th></th><th><button>Cliente</button></th><th><button>Renueva</button></th><th><button>Asignado</button></th><th><button>Método de pago</button></th><th class="num"><button>Vacantes publicadas</button></th><th><button>Estado</button></th><th><button>Tareas desde que compró</button></th><th></th></tr></thead><tbody>${filas}</tbody></table></div>` : `<div class="state"><b>No hay renovaciones de $2,500 esta semana</b></div>`}
-    <div class="foot">Renovaciones de $2,500 de la hoja Revenue (pestañas de renovaciones) de sábado a viernes · la fecha de renovación se puede cambiar (queda guardada para todos; “regresar” vuelve a la de la hoja) · vacantes publicadas = vacantes que publicó la cuenta desde la compra de su paquete ÷ las que incluye · cobro fallido = el sistema marca el plan como vencido o llegó aviso de pago fallido desde la compra · las cuentas sin ejecutivo pasan a Aitana · verde = renovó · amarillo = ya se hizo al menos una tarea con la cuenta y sigue pendiente · rojo = ninguna tarea hecha desde que compró · gris = perdida o no renueva</div>${sheetNote()}`;
+    <div class="foot">Renovaciones del paquete de $2,500 (bimestral) que caen de sábado a viernes: fecha de renovación de su suscripción en Stripe, o último pago de $2,500 + 2 meses si paga por transferencia · la fecha de renovación se puede cambiar (queda guardada para todos; “regresar” vuelve a la de la hoja) · vacantes publicadas = vacantes que publicó la cuenta desde la compra de su paquete ÷ las que incluye · cobro fallido = el sistema marca el plan como vencido o llegó aviso de pago fallido desde la compra · las cuentas sin ejecutivo pasan a Aitana · verde = renovó · amarillo = ya se hizo al menos una tarea con la cuenta y sigue pendiente · rojo = ninguna tarea hecha desde que compró · gris = perdida o no renueva</div>${sheetNote()}`;
 }
 const kpiN = (l, v) => `<div class="kpi"><div class="kpi-l">${l}</div><div class="kpi-v">${v}</div></div>`;
 // --- Status ---
@@ -3827,11 +3917,12 @@ function pronosticoMes(inicial = false) {
   return renovSum(rows);
 }
 async function guardarPronostico() {
-  if (!db || roGuardando || sheetState !== "ok" || loadState !== "ok" || !raw.length) return;
+  if (!db || roGuardando || sheetState !== "ok" || loadState !== "ok" || !raw.length || subs2500State !== "ok") return;
   roGuardando = true;
   try {
     const hoy = localToday(), dia1 = hoy.slice(0, 7) + "-01";
-    if (!pronSnaps[dia1]) { const s = pronosticoMes(hoy !== dia1); const doc = { pronostico:Math.round(s.pronostico), renovado:Math.round(hoy === dia1 ? s.renovado : 0), esperado:Math.round(s.esperado), at:hoyMx(), ...(hoy !== dia1 ? { recalculado:true } : {}) }; pronSnaps = { ...pronSnaps, [dia1]:doc }; await db.collection("pronostico").doc(dia1).set(doc); }
+    // v:2 = paquetes de $2,500 bimestrales con las suscripciones de Stripe (el inicial recalculado antes de esto se rehace)
+    if (!pronSnaps[dia1] || (pronSnaps[dia1].recalculado && pronSnaps[dia1].v !== 2)) { const s = pronosticoMes(hoy !== dia1); const doc = { pronostico:Math.round(s.pronostico), renovado:Math.round(hoy === dia1 ? s.renovado : 0), esperado:Math.round(s.esperado), at:hoyMx(), v:2, ...(hoy !== dia1 ? { recalculado:true } : {}) }; pronSnaps = { ...pronSnaps, [dia1]:doc }; await db.collection("pronostico").doc(dia1).set(doc); }
     const s = pronosticoMes(), prev = pronSnaps[hoy];
     const doc = { pronostico:Math.round(s.pronostico), renovado:Math.round(s.renovado), esperado:Math.round(s.esperado), at:hoyMx() };
     if (hoy !== dia1 || !prev || prev.recalculado) {
@@ -3844,7 +3935,7 @@ function renderRoStatus() {
   if (sheetState === "idle") loadSheet();
   if (sheetState === "loading" && !sheetVentas3.length) return skeleton();
   if (sheetState === "error") return `<div class="state"><b>No se pudo leer la hoja de Revenue</b><button data-sheetretry>Intentar de nuevo</button></div>`;
-  setTimeout(guardarPronostico, 0); loadRoCuentas();
+  setTimeout(guardarPronostico, 0); loadRoCuentas(); loadSubs2500();
   const hoy = localToday(), ym = hoy.slice(0, 7), dHoy = Number(hoy.slice(8));
   const meses = [0, 1, 2].map(n => mesAtras(ym, n));
   const COL = ["#2383e2", "#d9730d", "#9b9a97"];
@@ -3883,12 +3974,13 @@ function renderRoStatus() {
   // % de renovación por persona (mes actual hasta hoy y mes anterior completo)
   // competencia del mes: cuentas con renovación en el mes (todo el mes) por ejecutivo; Rodrigo = sus clientes que renovaban antes del 3 dic; sin ejecutivo → Aitana
   const porEjec = {};
-  (sheetRenovMes[ym] || []).forEach(x => {
+  const r25 = renov2500Mes(ym);
+  (r25 ? (sheetRenovMes[ym] || []).filter(x => x.sec === "mes" && x.monto !== 2500).concat(r25) : (sheetRenovMes[ym] || [])).forEach(x => {
     const c = roCuenta(x.cliente), o0 = c.acc && ejecCuentaEn(c.acc, x.d);
     const o = o0 === "Berny" || o0 === "Rodrigo" ? o0 : "Aitana";
     const b = porEjec[o] || (porEjec[o] = {});
     const k = normEmail(x.cliente), a = b[k] || (b[k] = { ren:false, monto:0, no:false });
-    const venta = roVentaRenov(x.cliente, x.d);
+    const venta = x.pagado ? { monto:x.pagado } : roVentaRenov(x.cliente, x.d);
     if (x.estatus === "PAGADO" || venta) { a.ren = true; a.monto += venta ? venta.monto : x.monto; }
     else if (x.estatus === "NO RENUEVA" || (ro2500[roKey(x)] && ro2500[roKey(x)].perdido)) a.no = true;
   });
@@ -4273,10 +4365,11 @@ function parseRenovTab(wb, XLSX, Y, M) {
     if (!cli || !a || !/@/.test(String(cli))) continue;
     let dia = null;
     // la hoja está en formato EE. UU.: si la fecha quedó como fecha (no texto), el día real es el "mes" guardado
-    if (typeof a === "number" && a > 20000) { const dt = new Date(Math.round((a - 25569) * 864e5)); dia = dt.getUTCMonth() + 1; }
-    else dia = diaHoja(a);
+    let orig = "";
+    if (typeof a === "number" && a > 20000) { const dt = new Date(Math.round((a - 25569) * 864e5)); dia = dt.getUTCMonth() + 1; orig = `${dt.getUTCFullYear()}-${String(dt.getUTCDate()).padStart(2, "0")}-${String(dia).padStart(2, "0")}`; }
+    else { dia = diaHoja(a); const mm = typeof a === "string" && a.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/); if (mm) orig = `${mm[3].length === 2 ? "20" + mm[3] : mm[3]}-${mm[2].padStart(2, "0")}-${mm[1].padStart(2, "0")}`; }
     if (!dia || dia > 31) continue;
-    out.push({ fila:i + 1, tab:name, d:`${Y}-${String(M).padStart(2, "0")}-${String(Math.min(dia, ultimo)).padStart(2, "0")}`, cliente:String(cli).trim(), monto:num(r[cM]), metodo:cMet >= 0 ? normMetodo(r[cMet]) : "", estatus:String(r[cE] || "").toUpperCase().trim(), sec,
+    out.push({ fila:i + 1, tab:name, d:`${Y}-${String(M).padStart(2, "0")}-${String(Math.min(dia, ultimo)).padStart(2, "0")}`, cliente:String(cli).trim(), monto:num(r[cM]), metodo:cMet >= 0 ? normMetodo(r[cMet]) : "", estatus:String(r[cE] || "").toUpperCase().trim(), sec, orig,
       nota:[cCom >= 0 ? r[cCom] : null, r[cE + 2]].filter(v => v != null && String(v).trim()).map(String).join(" · ") });
   }
   return out;
@@ -4352,6 +4445,7 @@ async function loadSheet(fresh = false) {
     try { const Mpp = Mp === 1 ? 12 : Mp - 1, Ypp = Mp === 1 ? Yp - 1 : Yp; sheetVentas3 = [...sheetVentas, ...parseVentas(wb, XLSX, Ypp, Mpp)]; } catch (_) { sheetVentas3 = sheetVentas.slice(); }
     try { sheetRenovMes = { [ymOf(Yp, Mp)]:parseRenovTab(wb, XLSX, Yp, Mp), [ymOf(Y, M)]:parseRenovTab(wb, XLSX, Y, M) }; } catch (_) { sheetRenovMes = {}; }
     setTimeout(() => facturasDesdeHoja(), 0);
+    setTimeout(() => loadSubs2500(), 0);
   } catch (e) { sheetState = "error"; sheetErr = (e && (e.code || e.message)) || "error"; }
   render();
 }
@@ -4379,7 +4473,16 @@ function sheetToRenov(d0, d1) {
   // si ya aparece su renovación en la pestaña del mes, no se cuenta también como pendiente (una por cada cobro del mismo correo)
   const yaCobrado = {}; cobros.forEach(v => { const k = v.cliente.toLowerCase(); yaCobrado[k] = (yaCobrado[k] || 0) + 1; });
   (sheetRows || []).filter(x => x.d >= d0 && x.d < d1 && x.estatus === "PAGADO").forEach(x => { const k = x.cliente.toLowerCase(); if (yaCobrado[k]) yaCobrado[k]--; });
-  const lista = (sheetRows || []).filter(x => x.d >= d0 && x.d < d1 && x.estatus !== "PAGADO").filter(x => { const k = x.cliente.toLowerCase(); if (x.estatus !== "NO RENUEVA" && yaCobrado[k] > 0) { yaCobrado[k]--; return false; } return true; });
+  // paquetes de $2,500: bimestrales → salen del cálculo con las suscripciones de la base (no de las filas de la hoja)
+  const meses25 = [...new Set([d0.slice(0, 7), sumaDias(d1, -1).slice(0, 7)])], r25 = meses25.map(m => renov2500Mes(m));
+  const usa25 = r25.every(Boolean);
+  const lista = (sheetRows || []).filter(x => x.d >= d0 && x.d < d1 && x.estatus !== "PAGADO" && !(usa25 && x.monto === 2500)).filter(x => { const k = x.cliente.toLowerCase(); if (x.estatus !== "NO RENUEVA" && yaCobrado[k] > 0) { yaCobrado[k]--; return false; } return true; });
+  if (usa25) r25.flat().filter(x => x.d >= d0 && x.d < d1).forEach((x, i) => {
+    const k = x.cliente.toLowerCase();
+    // si ya está su cobro en la pestaña del mes, ya cuenta como renovado
+    if (cobros.some(v => v.cliente.toLowerCase() === k && Math.abs(v.monto - 2500) < 200)) return;
+    lista.push({ fila:"s25-" + i, d:x.d, cliente:x.cliente, monto:x.estatus === "PAGADO" ? (x.pagado || 2500) : 2500, metodo:x.metodo, estatus:x.estatus, comentario:x.nota || "", tipoPago:"Renovación" });
+  });
   return [...cobros, ...lista].map(x => {
     const mail = x.cliente.toLowerCase();
     const r = raw.find(v => (v.email || "").toLowerCase() === mail);
