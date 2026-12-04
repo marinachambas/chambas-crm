@@ -292,6 +292,7 @@ tr.daytoday td{background:var(--hover)}
 .ro-leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .ro-cli{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ro-flag{margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(224,62,62,.07);max-width:380px;display:flex;flex-direction:column;gap:4px}
+.ro-otros{width:100%;margin-top:6px;border-collapse:collapse}.ro-otros td{padding:6px 8px 6px 0;border-top:1px solid var(--line);vertical-align:top}
 .ro-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:0 16px}
 .nbadge{display:inline-block;min-width:18px;padding:0 6px;margin-left:6px;border-radius:10px;background:#2383e2;color:#fff;font-size:11px;font-weight:600;line-height:18px;text-align:center}
 .plus-btn{height:24px;padding:0 9px;border-radius:6px;border:1px solid #2383e2;background:var(--bg);color:#2383e2;font-size:12.5px;font-weight:600;line-height:22px;cursor:pointer;flex:none;white-space:nowrap}
@@ -1611,6 +1612,7 @@ function renovEstado(x) {
   return x.estado;
 }
 function renovProb(x, e) {
+  if (x.tipo === "hoja") return probRenov(x, e);
   if (e === "renovado") return 1;
   if (e === "no_renovo" || e === "cancelada" || e === "cerrada") return 0;
   const a = riskByAcc[x.acc];
@@ -1625,12 +1627,13 @@ function renovSum(list) {
   const o = { esperado:0, renovado:0, pendiente:0, pronostico:0, cancelado:0, perdido:0, n:0, nRen:0, nCan:0 };
   list.forEach(x => {
     const e = x._e;
-    if (e === "cancelada" || e === "cerrada") { o.cancelado += x.amount; o.nCan++; return; }
+    // el Posible es fijo: las cancelaciones siguen contando en lo posible (solo bajan el pronóstico)
     o.esperado += x.amount; o.n++;
-    if (e === "renovado") { o.renovado += x.amount; o.nRen++; }
+    if (e === "cancelada" || e === "cerrada") { o.cancelado += x.amount; o.nCan++; return; }
+    if (e === "renovado") { o.renovado += x.paid != null ? x.paid : x.amount; o.nRen++; }
     else if (e === "no_renovo") o.perdido += x.amount;
     else o.pendiente += x.amount;
-    o.pronostico += x.amount * x._p;
+    o.pronostico += e === "renovado" && x.paid != null ? x.paid : x.amount * x._p;
   });
   return o;
 }
@@ -1706,17 +1709,17 @@ function renderResumen() {
       }).join("") : `<div class="muted" style="padding:12px">No hay renovaciones programadas para hoy</div>`}</div>
     </div>
     <div class="today-cards">
-      <div class="kpi"><div class="kpi-l">Se suponía que renovaba hoy</div><div class="kpi-v">${money(t.esperado + t.cancelado)}</div><div class="kpi-s">${t.n + t.nCan} ${t.n + t.nCan === 1 ? "renovación" : "renovaciones"}</div></div>
+      <div class="kpi"><div class="kpi-l">Se suponía que renovaba hoy</div><div class="kpi-v">${money(t.esperado)}</div><div class="kpi-s">${t.n} ${t.n === 1 ? "renovación" : "renovaciones"}</div></div>
       <div class="kpi lost clickable" data-cancelhoy role="button" tabindex="0" title="Ver clientes que cancelaron"><div class="kpi-l">Se canceló <span class="muted">· ver clientes ›</span></div><div class="kpi-v">${money(t.cancelado)}</div><div class="kpi-s">${motivosHoy.length ? motivosHoy.map(([m, c]) => `${esc(m)} (${c})`).join("<br>") : "Nadie canceló hoy"}</div></div>
       <div class="kpi"><div class="kpi-l">Sigue pendiente</div><div class="kpi-v">${money(t.pendiente)}</div><div class="kpi-s">${t.perdido ? `${money(t.perdido)} no se cobró` : "todavía puede entrar"}</div></div>
     </div>
   </div>
   <div class="rsec"><div class="rsec-h">Esta semana · ${esc(fmtShort(days[0]))} – ${esc(fmtShort(days[6]))}</div>
-    <div class="kpis">${kpi("Posible semana", money(w.esperado), `${w.n} renovaciones`)}${kpi("Pronóstico", money(w.pronostico), "lo que probablemente entre")}${kpi("Renovado a hoy", money(w.renovado), `${w.nRen} renovaciones`, "good")}${kpi("Pendiente", money(w.pendiente), w.perdido ? `${money(w.perdido)} no se cobró` : "")}${kpi("Cancelaron", money(w.cancelado), `${w.nCan} fuera de lo posible`, "lost")}</div>
+    <div class="kpis">${kpi("Posible semana", money(w.esperado), `${w.n} renovaciones`)}${kpi("Pronóstico", money(w.pronostico), "lo que probablemente entre")}${kpi("Renovado a hoy", money(w.renovado), `${w.nRen} renovaciones`, "good")}${kpi("Pendiente", money(w.pendiente), w.perdido ? `${money(w.perdido)} no se cobró` : "")}${kpi("Cancelaron", money(w.cancelado), `${w.nCan} de lo posible`, "lost")}</div>
     ${weekChart}
     <div class="tablewrap" style="margin-top:18px"><table style="min-width:520px"><thead><tr><th><button>Día</button></th><th class="num"><button>Posible</button></th><th class="num"><button>Pronóstico</button></th><th class="num"><button>Renovado</button></th></tr></thead><tbody>${perDay.map((d, i) => `<tr class="${d.d === hoy ? "daytoday" : ""}"><td>${DIAS[i]} ${esc(fmtShort(d.d))}${d.d === hoy ? ' <span class="tag blue">hoy</span>' : ""}</td><td class="num">${money(d.esperado)}</td><td class="num">${money(d.pronostico)}</td><td class="num">${d.d > hoy ? '<span class="muted">—</span>' : `<span class="good">${money(d.renovado)}</span>`}</td></tr>`).join("")}<tr class="daytotal"><td><b>Total semana</b></td><td class="num"><b>${money(w.esperado)}</b></td><td class="num"><b>${money(w.pronostico)}</b></td><td class="num"><b class="good">${money(w.renovado)}</b></td></tr></tbody></table></div>
   </div>
-  <div class="foot">${useSheet ? "Renovado = cobros del día en la pestaña del mes de la hoja Revenue con tipo de pago “Renovación” o “Upsell” · Se canceló = NO RENUEVA y Pendiente = PENDIENTE en la pestaña de renovaciones del mes (motivo de la columna Comentarios) · fechas leídas como día/mes · Probabilidad = estado × postulados de los últimos 30 días" : `Renovado = cobros reales: avisos “Suscripción renovada automáticamente” de Slack (monto cobrado, incluye cupones) y renovaciones del plan de créditos registradas en el sistema · no cuenta compras nuevas · Posible de lo pendiente = último monto cobrado de ese pago · Probabilidad = estado × postulados de los últimos 30 días (histórico jun–oct)`}</div>`;
+  <div class="foot">${useSheet ? "Posible = paquetes mensuales pagados el mes anterior + paquetes de $2,500 pagados hace dos meses, el mismo día · Renovado = su cobro de renovación en la pestaña del mes (o Stripe para los de $2,500) · Se canceló = NO RENUEVA en la pestaña de renovaciones, cancelación en Stripe o marcado como perdido · Pronóstico = posible × probabilidad (semáforo + tareas, respuestas, pauta y 🚩)" : `Renovado = cobros reales: avisos “Suscripción renovada automáticamente” de Slack (monto cobrado, incluye cupones) y renovaciones del plan de créditos registradas en el sistema · no cuenta compras nuevas · Posible de lo pendiente = último monto cobrado de ese pago · Probabilidad = estado × postulados de los últimos 30 días (histórico jun–oct)`}</div>`;
 }
 
 
@@ -1787,13 +1790,13 @@ function renderMes() {
       <div class="today-list"><div class="tl-row" style="font-size:12px;color:var(--text-3)"><div>Semana</div><div>Pronóstico</div><div>Renovado</div></div>${weekList}</div>
     </div>
     <div class="today-cards">
-      <div class="kpi"><div class="kpi-l">Se suponía que renovaba este mes</div><div class="kpi-v">${money(t.esperado + t.cancelado)}</div><div class="kpi-s">${t.n + t.nCan} renovaciones</div></div>
+      <div class="kpi"><div class="kpi-l">Se suponía que renovaba este mes</div><div class="kpi-v">${money(t.esperado)}</div><div class="kpi-s">${t.n} renovaciones</div></div>
       <div class="kpi lost clickable" data-cancelmes role="button" tabindex="0"><div class="kpi-l">Se canceló <span class="muted">· ver clientes ›</span></div><div class="kpi-v">${money(t.cancelado)}</div><div class="kpi-s">${motivos.length ? motivos.slice(0, 6).map(([m, c]) => `${esc(m)} (${c})`).join("<br>") : "Nadie ha cancelado este mes"}</div></div>
       <div class="kpi"><div class="kpi-l">Sigue pendiente</div><div class="kpi-v">${money(t.pendiente)}</div><div class="kpi-s">${t.perdido ? `${money(t.perdido)} no se cobró` : "todavía puede entrar"}</div></div>
     </div>
   </div>
   <div class="rsec"><div class="rsec-h">Proyección por semana</div>${chart}${table}</div>
-  <div class="foot">Incluye renovaciones automáticas que vencen este mes (pago por vacante y planes de créditos) · no incluye vacantes nuevas que se compren después · Posible excluye cancelaciones</div>`;
+  <div class="foot">Posible = paquetes mensuales ($1,160 o menos, o múltiplos de $1,160) pagados el mes anterior + paquetes de $2,500 pagados hace dos meses (bimestral), según la hoja Revenue; queda fijo desde el día 1 · no incluye compras nuevas del mes · Pronóstico = posible × probabilidad de renovar (semáforo de la cuenta + tareas, respuestas, pauta y 🚩) · Renovado = su cobro de renovación en la pestaña del mes (o Stripe para los de $2,500)</div>`;
 }
 let insView = "canc90";
 let cancDErr = "", cancBase = [];
@@ -3606,6 +3609,8 @@ function roItems() {
   if (esDiaHab(hoy)) {
     items.push({ tid:"renov", f:hoy, texto:roRenovTexto(hoy), fija:true });
     custom.filter(t => t.tipo === "diaria" && String(t.creada || "").slice(0, 10) <= hoy).forEach(t => items.push({ tid:t.id, f:hoy, texto:t.texto, custom:true, diaria:true }));
+    const otros = pagosOtros().filter(o => !o.info);
+    if (otros.length || hecho("otros", hoy)) items.push({ tid:"otros", f:hoy, texto:`Indicar la fecha de renovación de ${otros.length || "los"} ${otros.length === 1 ? "paquete" : "paquetes"} con monto distinto`, auto:true, otros:true });
     const eq = roAtrasadasEquipo();
     if (eq.length || hecho("atr", hoy)) items.push({ tid:"atr", f:hoy, texto:"Revisar las tareas atrasadas del equipo", auto:true, eq });
   }
@@ -3637,6 +3642,15 @@ async function roBorrarTarea(id) {
   const prev = roTareas[id]; const n = { ...roTareas }; delete n[id]; roTareas = n; render();
   try { await db.collection("ro_tareas").doc(id).delete(); } catch (_) { roTareas = { ...roTareas, [id]:prev }; render(); toast("No se borró"); }
 }
+// pagos que no son mensuales ni de $2,500: Rodrigo dice cuándo renuevan (o que no renuevan) y entran al Posible de ese mes
+function roOtrosHtml() {
+  const ps = pagosOtros().sort((a, b) => !!a.info - !!b.info || a.d.localeCompare(b.d));
+  if (!ps.length) return '<span class="ro-sub good">no hay paquetes con montos distintos ✓</span>';
+  return `<span class="ro-sub"><span class="small muted">Montos que no son mensuales ($1,160 o menos, o múltiplos de $1,160) ni de $2,500. La fecha que pongas define en qué mes entra al Posible.</span>
+    <table class="ro-otros"><tbody>${ps.map(p => { const c = roCuenta(p.cliente); return `<tr><td><b>${esc(c.empresa || p.cliente)}</b>${c.empresa && c.empresa !== p.cliente ? `<div class="small muted">${esc(p.cliente)}</div>` : ""}</td><td class="small">${money(p.monto)} · ${esc(p.tipo || "")}<div class="muted">pagó el ${esc(fmtShort(p.d))}</div></td>
+      <td>${p.info && p.info.noRenueva ? '<span class="tag gray">No renueva</span>' : `<input type="date" class="ro-date" data-renovfecha="${esc(p.key)}" value="${esc((p.info && p.info.fecha) || "")}" ${db ? "" : "disabled"} aria-label="Fecha de renovación">`}</td>
+      <td>${p.info ? `<button class="linkbtn small" data-renovreset="${esc(p.key)}">Cambiar</button>` : `<button class="linkbtn small" data-renovno="${esc(p.key)}">No renueva</button>`}</td></tr>`; }).join("")}</tbody></table></span>`;
+}
 function renderRoEveryday() {
   const hoy = localToday(), items = roItems();
   const hoyItems = items.filter(x => !x.atrasada), atr = items.filter(x => x.atrasada && !x.done);
@@ -3644,7 +3658,8 @@ function renderRoEveryday() {
       <input type="checkbox" data-rocheck="${esc(x.tid)}|${esc(x.f)}" ${x.done ? "checked" : ""} ${db ? "" : "disabled"}>
       <span class="ro-txt">${esc(x.texto)}${x.diaria ? ' <span class="tag gray">diaria</span>' : ""}${x.auto ? ' <span class="tag orange">automática</span>' : ""}${x.atrasada ? ` <span class="tag red">del ${esc(fmtShort(x.f))}</span>` : ""}
         ${x.auto && x.eq && x.eq.length ? `<span class="ro-sub">${x.eq.map(e => `<button class="linkbtn small" data-roatr="${esc(e.o)}">${esc(e.o)}: ${e.n} ${e.n === 1 ? "atrasada" : "atrasadas"} · la más vieja de ${e.max} días →</button>`).join(" · ")}</span>` : ""}
-        ${x.auto && x.eq && !x.eq.length ? '<span class="ro-sub good">el equipo ya está al día ✓</span>' : ""}</span>
+        ${x.auto && x.eq && !x.eq.length ? '<span class="ro-sub good">el equipo ya está al día ✓</span>' : ""}
+        ${x.otros ? roOtrosHtml() : ""}</span>
       ${x.custom ? `<button class="linkbtn small muted" data-rodel="${esc(x.tid)}" title="Borrar tarea${x.diaria ? " (deja de repetirse)" : ""}">Borrar</button>` : ""}
     </label>`;
   // si la pantalla se repinta mientras se escribe, se conserva lo escrito
@@ -3730,6 +3745,99 @@ function renov2500Mes(ym) {
   });
   return out;
 }
+// ---------- Posible y Pronóstico de renovaciones del mes ----------
+// Posible del mes M (fijo; solo cambia si cambia la hoja Revenue de meses anteriores):
+//  · cada pago del mes M-1 de un paquete mensual ($1,160 o menos, o múltiplos de $1,160) renueva el mismo día en M
+//  · cada paquete de $2,500 pagado en M-2 renueva el mismo día en M (es bimestral)
+//  · los pagos con otros montos entran en el mes que Rodrigo indique en su To-do
+// Pronóstico = Σ posible × probabilidad de renovar de cada uno (semáforo + trabajo del equipo con la cuenta)
+let renovFechas = {}, _posMemo = {}, _facMemo = { t:0 };
+const es2500 = m => Math.abs(m - 2500) < 1;
+const esMensual = m => m > 0 && !es2500(m) && (m <= 1160.01 || Math.abs(m / 1160 - Math.round(m / 1160)) < 0.001);
+const keyOtro = v => (normEmail(v.cliente) + "_" + v.d + "_" + Math.round(v.monto)).replace(/[^a-z0-9_-]/g, "").slice(0, 120);
+// pagos con montos que no son mensuales ni de $2,500 (de los últimos 3 meses): Rodrigo indica cuándo renuevan
+function pagosOtros() {
+  const hoy = localToday(), m3 = mesAtras(hoy.slice(0, 7), 2);
+  return (sheetVentas3 || []).filter(v => v.d.slice(0, 7) >= m3 && /@/.test(v.cliente) && !esMensual(v.monto) && !es2500(v.monto) && v.monto > 0).map(v => ({ ...v, key:keyOtro(v), info:renovFechas[keyOtro(v)] || null }));
+}
+function stripeInfo(em, ym) {
+  const s = (subs2500 || []).filter(z => normEmail(z.email) === em).sort((a, b) => (["active", "past_due"].includes(b.status) - ["active", "past_due"].includes(a.status)) || String(b.ini).localeCompare(String(a.ini)))[0];
+  if (!s) return null;
+  const ren = s.rens.filter(r => r.d && r.d.slice(0, 7) === ym).pop() || null;
+  return { s, ren, cancelo:s.status === "canceled" || !!s.cae, fallo:s.status === "past_due" };
+}
+function posibleMes(ym) {
+  const memoK = ym + "|" + (sheetVentas3 || []).length + "|" + Object.keys(renovFechas).length + "|" + (subs2500 ? subs2500.length : 0) + "|" + Object.keys(ro2500).length;
+  if (_posMemo[ym] && _posMemo[ym].k === memoK && Date.now() - _posMemo[ym].t < 3000) return _posMemo[ym].v;
+  const m1 = mesAtras(ym, 1), m2 = mesAtras(ym, 2);
+  const [Y, M] = ym.split("-").map(Number), ult = new Date(Y, M, 0).getDate();
+  const enMes = d => `${ym}-${String(Math.min(Number(d.slice(8, 10)), ult)).padStart(2, "0")}`;
+  const items = [];
+  (sheetVentas3 || []).forEach(v => {
+    const em = normEmail(v.cliente); if (!/@/.test(em) || !(v.monto > 0)) return;
+    const m = v.d.slice(0, 7);
+    const base = { cliente:em, email:em, monto:v.monto, pagoD:v.d, tipoPago:v.tipo, metodo:v.metodo || metodoDe(em) || "", key:`${em}|${v.d}|${Math.round(v.monto)}` };
+    if (m === m1 && esMensual(v.monto)) items.push({ ...base, d:enMes(v.d), clase:"mensual" });
+    else if (m === m2 && es2500(v.monto)) items.push({ ...base, d:enMes(v.d), clase:"2500" });
+    else if (!esMensual(v.monto) && !es2500(v.monto)) { const f = renovFechas[keyOtro(v)]; if (f && f.fecha && f.fecha.slice(0, 7) === ym) items.push({ ...base, d:f.fecha, clase:"otro" }); }
+  });
+  // estado: cobro de renovación del mes (hoja), Stripe para los de $2,500, NO RENUEVA en la pestaña de renovaciones, botón Perdido
+  const ventasMes = (sheetVentas3 || []).filter(v => v.d.slice(0, 7) === ym && /renovaci/i.test(v.tipo));
+  const usados = new Set();
+  const noRen = new Set((((sheetRenovMes || {})[ym]) || []).filter(x => x.estatus === "NO RENUEVA").map(x => normEmail(x.cliente)));
+  items.sort((a, b) => a.d.localeCompare(b.d));
+  items.forEach(x => {
+    x.estatus = ""; x.nota = "";
+    const ov = ro2500[roKey(x)]; if (ov && ov.fecha) x.d = ov.fecha;
+    const i = ventasMes.findIndex((v, j) => !usados.has(j) && normEmail(v.cliente) === x.cliente);
+    if (i >= 0) { usados.add(i); x.estatus = "PAGADO"; x.pagado = ventasMes[i].monto; x.pagadoD = ventasMes[i].d; return; }
+    if (x.clase === "2500") {
+      const st = stripeInfo(x.cliente, ym);
+      if (st && st.ren) { x.estatus = "PAGADO"; x.pagado = st.ren.m || 2500; x.pagadoD = st.ren.d; return; }
+      if (st && st.cancelo) { x.estatus = "NO RENUEVA"; x.nota = `Canceló en Stripe${st.s.cancel_d ? ` el ${fmtShort(st.s.cancel_d)}` : ""}`; }
+      else if (st && st.fallo) { x.fallo = true; x.nota = "Stripe intentó cobrar y no pasó"; }
+    }
+    if (!x.estatus && noRen.has(x.cliente)) { x.estatus = "NO RENUEVA"; x.nota = x.nota || "NO RENUEVA en la hoja"; }
+    if (!x.estatus && ov && ov.perdido) { x.estatus = "NO RENUEVA"; x.nota = "Marcado como perdido"; }
+  });
+  items.extra = ventasMes.filter((v, j) => !usados.has(j));
+  _posMemo[ym] = { k:memoK, t:Date.now(), v:items };
+  return items;
+}
+// índices para los factores (se recalculan cada 2 s como máximo)
+function facIndex() {
+  if (Date.now() - _facMemo.t < 2000) return _facMemo;
+  const done = {}; Object.values(todoDocs).forEach(d => { if (d.done && d.acc) { const f = String(d.doneAt || "").slice(0, 10); if (f > (done[d.acc] || "")) done[d.acc] = f; } });
+  const paut = {}; raw.forEach(r => { const p = pautaDocs[r.id]; if (p && p.status === "Pautada") { const f = p.fecha || "0000"; if (f > (paut[r.acc] || "")) paut[r.acc] = f; } });
+  _facMemo = { t:Date.now(), done, paut };
+  return _facMemo;
+}
+const SEM_P = { Sano:0.75, Moderado:0.5, "Crítico":0.25 };
+function factoresRenov(x) {
+  const c = roCuenta(x.email || x.cliente), ix = facIndex();
+  const compra = sumaMeses(x.due || x.d, x.clase === "2500" ? -2 : -1);
+  const sem = (x.clase === "2500" && c.pack && c.pack.bucket) || (c.acc && riskByAcc[c.acc] && riskByAcc[c.acc].bucket) || null;
+  const tarea = !!(c.acc && (ix.done[c.acc] || "") >= compra);
+  const k = c.wa && kapso[normPh(c.wa)];
+  const respondio = !!(k && k.at && mxDate(k.at) >= compra);
+  const pautada = !!(c.acc && ix.paut[c.acc] && (ix.paut[c.acc] === "0000" || ix.paut[c.acc] >= compra));
+  const bandera = c.wa ? roBanderas(c.wa).length > 0 : false;
+  let p = (sem ? SEM_P[sem] : 0.35) + (tarea ? 0.1 : 0) + (respondio ? 0.1 : 0) + (pautada ? 0.1 : 0) - (bandera ? 0.15 : 0);
+  p = Math.max(0.02, Math.min(0.95, p));
+  return { p, sem, tarea, respondio, pautada, bandera };
+}
+function probRenov(x, e) {
+  if (e === "renovado") return 1;
+  if (["cancelada", "cerrada", "no_renovo"].includes(e)) return 0;
+  if (/^(Transferencia|Oxxo)$/.test(x.metodo || "")) return 0.05;
+  const f = factoresRenov(x);
+  return (e === "reintentando" || x.fallo) ? f.p * 0.5 : f.p;
+}
+async function guardarFechaRenov(key, cambio) {
+  const prev = renovFechas[key]; const doc = { ...cambio, at:hoyMx(), por:"Rodrigo" };
+  renovFechas = { ...renovFechas, [key]:doc }; render();
+  try { await db.collection("renov_fecha").doc(key).set(doc); } catch (_) { renovFechas = { ...renovFechas }; if (prev) renovFechas[key] = prev; else delete renovFechas[key]; render(); toast("No se guardó"); }
+}
 // --- $2,500 ---
 // correo de la hoja tal cual, sin espacios ni punto final (p. ej. "…@lpqmexico.com.mx.")
 const normEmail = e => String(e || "").trim().toLowerCase().replace(/[.,;\s]+$/, "");
@@ -3806,7 +3914,7 @@ function roCaso(x) {
   const compra = sumaMeses(x.d, -2); // el paquete de $2,500 es bimestral
   const docs = Object.entries(todoDocs).filter(([, dd]) => c.acc && dd.acc === c.acc && !dd.eliminada && (creadaDe(dd) || "") >= compra);
   const hechas = docs.filter(([, dd]) => dd.done), ult = hechas.map(([, dd]) => String(dd.doneAt || "")).sort().pop() || "";
-  let venta = x.pagado ? { monto:x.pagado, d:x.d, tipo:"Renovación" } : roVentaRenov(x.cliente, d);
+  let venta = x.pagado ? { monto:x.pagado, d:x.pagadoD || x.d, tipo:"Renovación" } : x.key ? null : roVentaRenov(x.cliente, d);
   // si en la hoja dice "Pagó $1,160…" en el comentario, es renovación con paquete menor
   const mNota = String(x.nota || "").match(/pag[oó]\s*\$\s*([\d,\.]+)/i);
   if (!venta && x.estatus === "PAGADO" && mNota) { const m = num(mNota[1].replace(/,/g, "")); if (m > 0) venta = { monto:m, d, tipo:"Renovación (comentario)" }; }
@@ -3821,7 +3929,7 @@ function roCaso(x) {
 }
 function roCasos2500(ini, fin) {
   const meses = [...new Set([ini.slice(0, 7), fin.slice(0, 7)])];
-  return meses.flatMap(m => renov2500Mes(m) || []).map(roCaso).filter(c => c.d >= ini && c.d <= fin)
+  return meses.flatMap(m => posibleMes(m).filter(x => x.clase === "2500")).map(roCaso).filter(c => c.d >= ini && c.d <= fin)
     .sort((a, b) => a.d.localeCompare(b.d) || a.empresa.localeCompare(b.empresa));
 }
 // cuentas del CRM sin ejecutivo → se le asignan a Aitana (una sola vez por cuenta)
@@ -3841,9 +3949,8 @@ async function roGuardar2500(key, cambio) {
 // gráfica: de lo que debería renovar en $2,500 este mes, qué ya se perdió, qué sigue pendiente y qué renovó ($2,500 o paquete menor)
 function roGrafMes() {
   const ym = localToday().slice(0, 7), nomM = MESES_L[Number(ym.slice(5)) - 1];
-  const lista = renov2500Mes(ym);
-  if (!lista) return `<div class="ro-card"><div class="small muted">Leyendo las suscripciones de $2,500…</div></div>`;
-  const casos = lista.map(roCaso);
+  if (subs2500State !== "ok" && subs2500State !== "error") return `<div class="ro-card"><div class="small muted">Leyendo las suscripciones de $2,500…</div></div>`;
+  const casos = posibleMes(ym).filter(x => x.clase === "2500").map(roCaso);
   if (!casos.length) return "";
   const cat = [
     ["Renovó $2,500", "#4dab9a", c => c.renovo && !c.menor, c => (c.venta ? c.venta.monto : 2500)],
@@ -3916,17 +4023,31 @@ function pronosticoMes(inicial = false) {
   const rows = sheetToRenov(m0, ymd(new Date(Y, M, 1))).map(x => { let e = renovEstado(x); if (inicial && ["renovado", "cancelada", "cerrada", "no_renovo"].includes(e)) e = "pendiente"; return { ...x, _e:e, _p:pManual(x, e) }; });
   return renovSum(rows);
 }
+// foto del día: montos + qué está moviendo el pronóstico (semáforos, tareas, respuestas, pautas, 🚩)
+function statsPronostico() {
+  const ym = localToday().slice(0, 7), [Y, M] = ym.split("-").map(Number);
+  const rows = sheetToRenov(ym + "-01", ymd(new Date(Y, M, 1))).map(x => { const e = renovEstado(x); return { ...x, _e:e, _p:renovProb(x, e) }; });
+  const t = renovSum(rows), pend = rows.filter(x => !["renovado", "cancelada", "cerrada"].includes(x._e));
+  const f = pend.map(x => ({ x, f:factoresRenov(x) }));
+  const c = k => f.filter(z => z.f[k]).length;
+  const hoy = localToday();
+  return { posible:Math.round(t.esperado), n:t.n, pronostico:Math.round(t.pronostico), renovado:Math.round(t.renovado), nRen:t.nRen, nCan:t.nCan, pendientes:pend.length,
+    sano:f.filter(z => z.f.sem === "Sano").length, moderado:f.filter(z => z.f.sem === "Moderado").length, critico:f.filter(z => z.f.sem === "Crítico").length, sinSem:f.filter(z => !z.f.sem).length,
+    conTarea:c("tarea"), respondieron:c("respondio"), pautadas:c("pautada"), banderas:c("bandera"), manual:pend.filter(x => /^(Transferencia|Oxxo)$/.test(x.metodo || "")).length,
+    tareasHoy:Object.values(todoDocs).filter(d => d.done && String(d.doneAt || "").slice(0, 10) === hoy).length };
+}
 async function guardarPronostico() {
-  if (!db || roGuardando || sheetState !== "ok" || loadState !== "ok" || !raw.length || subs2500State !== "ok") return;
+  if (!db || roGuardando || sheetState !== "ok" || loadState !== "ok" || !raw.length || subs2500State !== "ok" || riskState !== "ok" || packState !== "ok") return;
   roGuardando = true;
   try {
     const hoy = localToday(), dia1 = hoy.slice(0, 7) + "-01";
-    // v:2 = paquetes de $2,500 bimestrales con las suscripciones de Stripe (el inicial recalculado antes de esto se rehace)
-    if (!pronSnaps[dia1] || (pronSnaps[dia1].recalculado && pronSnaps[dia1].v !== 2)) { const s = pronosticoMes(hoy !== dia1); const doc = { pronostico:Math.round(s.pronostico), renovado:Math.round(hoy === dia1 ? s.renovado : 0), esperado:Math.round(s.esperado), at:hoyMx(), v:2, ...(hoy !== dia1 ? { recalculado:true } : {}) }; pronSnaps = { ...pronSnaps, [dia1]:doc }; await db.collection("pronostico").doc(dia1).set(doc); }
-    const s = pronosticoMes(), prev = pronSnaps[hoy];
-    const doc = { pronostico:Math.round(s.pronostico), renovado:Math.round(s.renovado), esperado:Math.round(s.esperado), at:hoyMx() };
+    // v:3 = Posible con la regla de la hoja (mensuales del mes anterior + $2,500 de hace dos meses) y pronóstico con semáforo + trabajo del equipo
+    if (!pronSnaps[dia1] || (pronSnaps[dia1].recalculado && pronSnaps[dia1].v !== 3)) { const s0 = pronosticoMes(hoy !== dia1); const doc = { pronostico:Math.round(s0.pronostico), renovado:Math.round(hoy === dia1 ? s0.renovado : 0), esperado:Math.round(s0.esperado), posible:Math.round(s0.esperado), at:hoyMx(), v:3, ...(hoy !== dia1 ? { recalculado:true } : {}) }; pronSnaps = { ...pronSnaps, [dia1]:doc }; await db.collection("pronostico").doc(dia1).set(doc); }
+    const st = statsPronostico(), prev = pronSnaps[hoy];
+    const doc = { ...st, esperado:st.posible, at:hoyMx(), v:3 };
     if (hoy !== dia1 || !prev || prev.recalculado) {
-      if (!prev || Math.abs(prev.pronostico - doc.pronostico) >= 1 || Math.abs(prev.renovado - doc.renovado) >= 1) { pronSnaps = { ...pronSnaps, [hoy]:doc }; await db.collection("pronostico").doc(hoy).set(doc); }
+      const cambio = !prev || prev.v !== 3 || ["pronostico", "renovado", "posible", "critico", "moderado", "sano", "conTarea", "respondieron", "pautadas", "banderas", "tareasHoy"].some(k => prev[k] !== doc[k]);
+      if (cambio) { pronSnaps = { ...pronSnaps, [hoy]:doc }; await db.collection("pronostico").doc(hoy).set(doc); }
     }
   } catch (_) {}
   roGuardando = false;
@@ -3962,26 +4083,37 @@ function renderRoStatus() {
   // pronóstico del mes
   const ini = pronSnaps[ym + "-01"], act = pronosticoMes();
   const dias = Object.keys(pronSnaps).filter(k => k.startsWith(ym)).sort();
-  const real = ren(ym).concat((sheetVentas3 || []).filter(v => v.d.slice(0, 7) === ym && /upsell/i.test(v.tipo)));
-  const ptsReal = []; for (let d = 1; d <= dHoy; d++) ptsReal.push([d, real.filter(v => Number(v.d.slice(8)) <= d).reduce((s, v) => s + v.monto, 0)]);
+  const posM = posibleMes(ym), pagadosM = posM.filter(x => x.estatus === "PAGADO");
+  const ptsReal = []; for (let d = 1; d <= dHoy; d++) ptsReal.push([d, pagadosM.filter(x => Number(String(x.pagadoD || x.d).slice(8, 10)) <= d && String(x.pagadoD || x.d).slice(0, 7) === ym).reduce((s, x) => s + (x.pagado || x.monto), 0)]);
+  const comp = ["mensual", "2500", "otro"].map(k => { const xs = posM.filter(x => x.clase === k); return { k, n:xs.length, m:xs.reduce((s, x) => s + x.monto, 0) }; });
+  const extra = posM.extra || [], otrosPend = pagosOtros().filter(o => !o.info).length;
+  const em25 = new Set(posM.filter(x => x.clase === "2500").map(x => x.cliente));
+  const faltan25 = (subs2500 || []).filter(z => es2500(z.amount) && z.status !== "canceled" && !z.cae && String(z.fin || "").slice(0, 7) === ym && !em25.has(normEmail(z.email)) && !z.rens.some(r => String(r.d).slice(0, 7) === ym));
+  const fotos = Object.keys(pronSnaps).filter(k => k.startsWith(ym) && pronSnaps[k].v === 3 && !pronSnaps[k].recalculado).sort();
+  const tablaDias = fotos.length ? `<div class="tablewrap" style="margin-top:14px"><table style="min-width:900px"><thead><tr><th><button>Día</button></th><th class="num"><button>Posible</button></th><th class="num"><button>Pronóstico</button></th><th class="num"><button>Cambio</button></th><th class="num"><button>Renovado</button></th><th class="num"><button>Sanas</button></th><th class="num"><button>Moderadas</button></th><th class="num"><button>Críticas</button></th><th class="num"><button>Con tarea</button></th><th class="num"><button>Respondieron</button></th><th class="num"><button>Pautadas</button></th><th class="num"><button>🚩</button></th><th class="num"><button>Tareas hechas</button></th></tr></thead><tbody>${fotos.map((k, i) => { const f = pronSnaps[k], p = i ? pronSnaps[fotos[i - 1]] : null, dlt = p ? f.pronostico - p.pronostico : null, dd = (a, b) => p == null || p[a] == null ? "" : f[a] - p[a] ? ` <span class="small ${(f[a] - p[a]) * b > 0 ? "good" : "zero"}">${f[a] - p[a] > 0 ? "+" : ""}${f[a] - p[a]}</span>` : "";
+      return `<tr><td>${esc(fmtShort(k))}</td><td class="num">${money(f.posible)}</td><td class="num"><b>${money(f.pronostico)}</b></td><td class="num">${dlt == null ? "—" : `<span class="${dlt >= 0 ? "good" : "zero"}">${dlt >= 0 ? "▲" : "▼"} ${money(Math.abs(dlt))}</span>`}</td><td class="num good">${money(f.renovado)}</td><td class="num">${f.sano}${dd("sano", 1)}</td><td class="num">${f.moderado}${dd("moderado", 0)}</td><td class="num">${f.critico}${dd("critico", -1)}</td><td class="num">${f.conTarea}${dd("conTarea", 1)}</td><td class="num">${f.respondieron}${dd("respondieron", 1)}</td><td class="num">${f.pautadas}${dd("pautadas", 1)}</td><td class="num">${f.banderas}${dd("banderas", -1)}</td><td class="num">${f.tareasHoy}</td></tr>`; }).join("")}</tbody></table></div>
+    <div class="small muted" style="margin-top:4px">Sanas / Moderadas / Críticas, con tarea, respondieron, pautadas y 🚩 cuentan las renovaciones que siguen pendientes ese día · tareas hechas = tareas del To-do marcadas ese día por todo el equipo · se guarda una foto al día mientras alguien tiene el CRM abierto</div>` : `<div class="small muted" style="margin-top:10px">La tabla día con día empieza hoy: se guarda una foto al día con el semáforo de las renovaciones pendientes, tareas, respuestas, pautas y 🚩.</div>`;
   const ptsPron = dias.map(k => [Number(k.slice(8)), pronSnaps[k].pronostico]);
   if (!pronSnaps[hoy]) ptsPron.push([dHoy, Math.round(act.pronostico)]);
   const cambio = ini ? Math.round(act.pronostico - ini.pronostico) : null;
-  const pron = `<div class="ro-card"><div class="ro-card-h"><b>Pronóstico de renovaciones de ${esc(nom(ym))}</b><span class="small muted">depende de las vacantes publicadas en ${esc(nom(meses[1]))}</span></div>
-    <div class="kpis" style="margin:10px 0">${kpi("Pronóstico inicial", ini ? money(ini.pronostico) : "—", ini ? `1 de ${esc(nom(ym))}${ini.recalculado ? " · recalculado" : ""}` : "se guarda al abrir esta vista")}${kpi("Posible", money(act.esperado), `${act.n} renovaciones posibles`)}${kpi("Pronóstico hoy", money(act.pronostico), cambio == null ? "" : `${cambio >= 0 ? "▲" : "▼"} ${money(Math.abs(cambio))} vs el inicial`, cambio != null && cambio < 0 ? "lost" : "")}${kpi("Renovado a hoy", money(act.renovado), `${act.nRen} renovaciones`, "good")}</div>
+  const pron = `<div class="ro-card"><div class="ro-card-h"><b>Pronóstico de renovaciones de ${esc(nom(ym))}</b><span class="small muted">Posible = paquetes mensuales pagados en ${esc(nom(meses[1]))} + paquetes de $2,500 pagados en ${esc(nom(meses[2]))}</span></div>
+    <div class="kpis" style="margin:10px 0">${kpi("Pronóstico inicial", ini ? money(ini.pronostico) : "—", ini ? `1 de ${esc(nom(ym))}${ini.recalculado ? " · recalculado" : ""}` : "se guarda al abrir esta vista")}${kpi("Posible", money(act.esperado), `${act.n} renovaciones posibles · fijo desde el 1`)}${kpi("Pronóstico hoy", money(act.pronostico), cambio == null ? "" : `${cambio >= 0 ? "▲" : "▼"} ${money(Math.abs(cambio))} vs el inicial`, cambio != null && cambio < 0 ? "lost" : "")}${kpi("Renovado a hoy", money(act.renovado), `${act.nRen} renovaciones`, "good")}</div>
     ${lineChart([{ name:"Pronóstico (cómo se ha movido)", color:"#2383e2", pts:ptsPron, w:2.5 }, { name:"Renovado real acumulado", color:"#4dab9a", pts:ptsReal, w:2.5 }], new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)), 0).getDate(), money, { label:"Pronóstico vs real", hline:ini ? { v:ini.pronostico, color:"#9b9a97", label:"Inicial" } : null })}
-    <div class="small muted" style="margin-top:6px">El pronóstico se recalcula con cada seguimiento: si la vacante se pauta, recibe más postulados o el cliente responde, sube su probabilidad de renovar; si cancela o no se cobra, baja. Se guarda una foto al día.${ini && ini.recalculado ? " El inicial del 1 se reconstruyó con las renovaciones esperadas del mes y la probabilidad de cada una, como si nada se hubiera cobrado todavía." : ""}</div></div>`;
+    <div class="ro-mini" style="margin-top:8px">${comp.filter(c => c.n || c.k !== "otro").map(c => `<div>${c.k === "mensual" ? `Paquetes mensuales pagados en ${esc(nom(meses[1]))}` : c.k === "2500" ? `Paquetes de $2,500 pagados en ${esc(nom(meses[2]))}` : "Otros paquetes con fecha de Rodrigo"}: <b>${c.n}</b> · ${money(c.m)}</div>`).join("")}
+      ${otrosPend ? `<div class="zero">${otrosPend} ${otrosPend === 1 ? "pago" : "pagos"} con monto distinto sin fecha de renovación: Rodrigo los tiene en su To-do (Everyday) y entran al Posible cuando ponga la fecha</div>` : ""}
+      ${extra.length ? `<div class="muted">Además entraron ${extra.length} ${extra.length === 1 ? "renovación" : "renovaciones"} (${money(extra.reduce((s, v) => s + v.monto, 0))}) que no estaban en el Posible (no aparece su pago en los meses anteriores de la hoja)</div>` : ""}
+      ${faltan25.length ? `<div class="zero">${faltan25.length} ${faltan25.length === 1 ? "suscripción" : "suscripciones"} de $2,500 renuevan este mes según Stripe pero su pago no está en ${esc(nom(meses[2]))} de la hoja: ${faltan25.slice(0, 6).map(z => esc(z.email)).join(", ")}${faltan25.length > 6 ? "…" : ""}</div>` : ""}</div>
+    <div class="small muted" style="margin-top:6px">Pronóstico = cada renovación posible × su probabilidad: semáforo de la cuenta (Sana 75%, Moderada 50%, Crítica 25%; los de $2,500 con el semáforo de su paquete; sin semáforo 35%) +10 si se hizo una tarea con la cuenta en su ciclo, +10 si el cliente escribió por Kapso, +10 si su vacante está pautada, −15 si tiene 🚩 · cobro fallido ×0.5 · transferencia/Oxxo 5% hasta que pague · renovado 100% · canceló 0%.${ini && ini.recalculado ? " El inicial del 1 se recalculó con el Posible y la probabilidad de cada renovación como si nada se hubiera cobrado todavía." : ""}</div>
+    ${tablaDias}</div>`;
   // % de renovación por persona (mes actual hasta hoy y mes anterior completo)
   // competencia del mes: cuentas con renovación en el mes (todo el mes) por ejecutivo; Rodrigo = sus clientes que renovaban antes del 3 dic; sin ejecutivo → Aitana
   const porEjec = {};
-  const r25 = renov2500Mes(ym);
-  (r25 ? (sheetRenovMes[ym] || []).filter(x => x.sec === "mes" && x.monto !== 2500).concat(r25) : (sheetRenovMes[ym] || [])).forEach(x => {
+  posibleMes(ym).forEach(x => {
     const c = roCuenta(x.cliente), o0 = c.acc && ejecCuentaEn(c.acc, x.d);
     const o = o0 === "Berny" || o0 === "Rodrigo" ? o0 : "Aitana";
     const b = porEjec[o] || (porEjec[o] = {});
     const k = normEmail(x.cliente), a = b[k] || (b[k] = { ren:false, monto:0, no:false });
-    const venta = x.pagado ? { monto:x.pagado } : roVentaRenov(x.cliente, x.d);
-    if (x.estatus === "PAGADO" || venta) { a.ren = true; a.monto += venta ? venta.monto : x.monto; }
+    if (x.estatus === "PAGADO") { a.ren = true; a.monto += x.pagado != null ? x.pagado : x.monto; }
     else if (x.estatus === "NO RENUEVA" || (ro2500[roKey(x)] && ro2500[roKey(x)].perdido)) a.no = true;
   });
   const filasE = ["Berny", "Aitana", "Rodrigo"].map(o => { const cs = Object.values(porEjec[o] || {}); const ren = cs.filter(a => a.ren); return { o, total:cs.length, ren:ren.length, monto:ren.reduce((s, a) => s + a.monto, 0), no:cs.filter(a => !a.ren && a.no).length, tasa:cs.length ? ren.length / cs.length : 0 }; }).filter(f => f.total);
@@ -3992,7 +4124,7 @@ function renderRoStatus() {
       <td class="num"><b>${f.ren}</b> <span class="muted small">de ${f.total}</span></td>
       <td class="num"><b class="good">${money(f.monto)}</b></td>
       <td class="num"><b>${Math.round(f.tasa * 100)}%</b>${f.no ? `<div class="small muted">${f.no} no renuevan</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
-    <div class="small muted" style="margin-top:6px">Cuentas con renovación en ${esc(nom(ym))} según la pestaña de renovaciones (incluye los cohorts de $2,500) · cada cuenta cuenta una vez · renovó = “PAGADO” en la hoja o su cobro aparece en la pestaña del mes · las cuentas sin ejecutivo cuentan para Aitana · la tasa sube conforme avanzan las renovaciones del mes.</div></div>`;
+    <div class="small muted" style="margin-top:6px">Cuentas con renovación posible en ${esc(nom(ym))} (paquetes mensuales del mes anterior + $2,500 de hace dos meses) · cada cuenta cuenta una vez · renovó = “PAGADO” en la hoja o su cobro aparece en la pestaña del mes · las cuentas sin ejecutivo cuentan para Aitana · la tasa sube conforme avanzan las renovaciones del mes.</div></div>`;
   return `${pron}${tablaPct}<div class="ro-grid">${charts}${roGrafMes()}</div><div class="foot">Fuente: pestañas mensuales de la hoja Revenue, filas con tipo de pago “Renovación” · el mes en curso va hasta hoy</div>${sheetNote()}`;
 }
 function renderRodrigo(chipsHtml, selCol) {
@@ -4442,7 +4574,7 @@ async function loadSheet(fresh = false) {
     const Mp = M === 1 ? 12 : M - 1, Yp = M === 1 ? Y - 1 : Y;
     try { sheetVentas = [...parseVentas(wb, XLSX, Y, M), ...parseVentas(wb, XLSX, Yp, Mp)]; } catch (_) { sheetVentas = []; }
     // para el To-do de Rodrigo: 3 meses de cobros (Status) y renovaciones de este mes y el anterior ($2,500 y % por persona)
-    try { const Mpp = Mp === 1 ? 12 : Mp - 1, Ypp = Mp === 1 ? Yp - 1 : Yp; sheetVentas3 = [...sheetVentas, ...parseVentas(wb, XLSX, Ypp, Mpp)]; } catch (_) { sheetVentas3 = sheetVentas.slice(); }
+    try { const Mpp = Mp === 1 ? 12 : Mp - 1, Ypp = Mp === 1 ? Yp - 1 : Yp, M3 = Mpp === 1 ? 12 : Mpp - 1, Y3 = Mpp === 1 ? Ypp - 1 : Ypp; sheetVentas3 = [...sheetVentas, ...parseVentas(wb, XLSX, Ypp, Mpp), ...parseVentas(wb, XLSX, Y3, M3)]; } catch (_) { sheetVentas3 = sheetVentas.slice(); }
     try { sheetRenovMes = { [ymOf(Yp, Mp)]:parseRenovTab(wb, XLSX, Yp, Mp), [ymOf(Y, M)]:parseRenovTab(wb, XLSX, Y, M) }; } catch (_) { sheetRenovMes = {}; }
     setTimeout(() => facturasDesdeHoja(), 0);
     setTimeout(() => loadSubs2500(), 0);
@@ -4468,29 +4600,15 @@ function metodoDe(email) {
   return r ? r.metodo : "";
 }
 function sheetToRenov(d0, d1) {
-  // Renovado = pestaña del mes (tipo de pago "Renovación" o "Upsell"); pendientes y cancelaciones = pestaña de renovaciones
-  const cobros = sheetVentas.filter(v => v.d >= d0 && v.d < d1 && /renovaci|upsell/i.test(v.tipo)).map((v, i) => ({ fila:"v" + i, d:v.d, cliente:v.cliente, monto:v.monto, metodo:v.metodo, tipoPago:v.tipo, estatus:"PAGADO", comentario:"" }));
-  // si ya aparece su renovación en la pestaña del mes, no se cuenta también como pendiente (una por cada cobro del mismo correo)
-  const yaCobrado = {}; cobros.forEach(v => { const k = v.cliente.toLowerCase(); yaCobrado[k] = (yaCobrado[k] || 0) + 1; });
-  (sheetRows || []).filter(x => x.d >= d0 && x.d < d1 && x.estatus === "PAGADO").forEach(x => { const k = x.cliente.toLowerCase(); if (yaCobrado[k]) yaCobrado[k]--; });
-  // paquetes de $2,500: bimestrales → salen del cálculo con las suscripciones de la base (no de las filas de la hoja)
-  const meses25 = [...new Set([d0.slice(0, 7), sumaDias(d1, -1).slice(0, 7)])], r25 = meses25.map(m => renov2500Mes(m));
-  const usa25 = r25.every(Boolean);
-  const lista = (sheetRows || []).filter(x => x.d >= d0 && x.d < d1 && x.estatus !== "PAGADO" && !(usa25 && x.monto === 2500)).filter(x => { const k = x.cliente.toLowerCase(); if (x.estatus !== "NO RENUEVA" && yaCobrado[k] > 0) { yaCobrado[k]--; return false; } return true; });
-  if (usa25) r25.flat().filter(x => x.d >= d0 && x.d < d1).forEach((x, i) => {
-    const k = x.cliente.toLowerCase();
-    // si ya está su cobro en la pestaña del mes, ya cuenta como renovado
-    if (cobros.some(v => v.cliente.toLowerCase() === k && Math.abs(v.monto - 2500) < 200)) return;
-    lista.push({ fila:"s25-" + i, d:x.d, cliente:x.cliente, monto:x.estatus === "PAGADO" ? (x.pagado || 2500) : 2500, metodo:x.metodo, estatus:x.estatus, comentario:x.nota || "", tipoPago:"Renovación" });
-  });
-  return [...cobros, ...lista].map(x => {
-    const mail = x.cliente.toLowerCase();
-    const r = raw.find(v => (v.email || "").toLowerCase() === mail);
-    const a = r ? riskByAcc[r.acc] : riskRows.find(z => (z.email || "").toLowerCase() === mail);
-    const estado = x.estatus === "PAGADO" ? "renovado" : x.estatus === "NO RENUEVA" ? "cancelada" : "pendiente";
-    return { tipo:"hoja", pid:`hoja:${x.fila}`, acc:(r && r.acc) || (a && a.acc) || "", empresa:(r && r.empresa) || (a && a.empresa) || x.cliente, email:x.cliente,
-      metodo:x.metodo || metodoDe(x.cliente),
-      detalle:x.estatus === "PAGADO" ? `${x.tipoPago || "Renovación"}${x.monto === 2500 ? " · Plan de créditos" : ""}` : `${x.monto === 2500 ? "Plan de créditos" : x.monto >= 5000 ? "Pack de vacantes" : "Vacante"}`, amount:x.monto, due:x.d, hora:"", renov_at:estado === "renovado" ? x.d : null, estado, motivo:x.comentario, fila:x.fila };
+  // Posible del periodo (ver posibleMes): pagos mensuales del mes anterior + paquetes de $2,500 de hace dos meses + otros con fecha de Rodrigo
+  const meses = []; for (let m = d0.slice(0, 7); m <= sumaDias(d1, -1).slice(0, 7); m = mesAtras(m, -1)) meses.push(m);
+  const ETQ = { mensual:"Paquete mensual", "2500":"Paquete de $2,500 (bimestral)", otro:"Otro paquete" };
+  return meses.flatMap(m => posibleMes(m)).filter(x => x.d >= d0 && x.d < d1).map(x => {
+    const c = roCuenta(x.cliente);
+    const estado = x.estatus === "PAGADO" ? "renovado" : x.estatus === "NO RENUEVA" ? "cancelada" : x.fallo ? "reintentando" : "pendiente";
+    return { tipo:"hoja", clase:x.clase, pid:`pos:${x.key}`, acc:c.acc || "", empresa:c.empresa || x.cliente, email:x.cliente, metodo:x.metodo,
+      detalle:`${ETQ[x.clase] || "Paquete"} · pagó ${money(x.monto)} el ${fmtShort(x.pagoD)}${x.estatus === "PAGADO" && x.pagado !== x.monto ? ` · renovó por ${money(x.pagado)}` : ""}`,
+      amount:x.monto, paid:x.estatus === "PAGADO" ? x.pagado : null, due:x.d, hora:"", renov_at:estado === "renovado" ? (x.pagadoD || x.d) : null, estado, motivo:x.nota || "", fila:x.key, fallo:!!x.fallo };
   });
 }
 const sheetNote = () => sheetState === "ok" ? `<div class="small muted" style="margin-top:10px">Fuente: hoja <b>Revenue › ${esc(sheetTab)}</b> · leída ${esc(ago(sheetAt))} · <a href="https://docs.google.com/spreadsheets/d/${REV_SHEET_ID}/edit" target="_blank" rel="noopener">abrir hoja</a></div>`
@@ -5454,6 +5572,7 @@ async function initDb() {
   db.collection("tickets").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); tkCls = { ...n, ...Object.fromEntries(Object.entries(tkCls).filter(([k, v]) => !n[k] || (n[k].at || 0) < (v.at || 0))) }; render(); }, () => {});
   db.collection("pauta_req").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); pautaReq = n; render(); setTimeout(alertasPorPautar, 1500); }, () => {});
   db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; render(); }, () => {});
+  db.collection("renov_fecha").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); renovFechas = n; render(); }, () => {});
   db.collection("ro_2500").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); ro2500 = n; render(); }, () => {});
   db.collection("ro_tareas").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); roTareas = n; render(); }, () => {});
   db.collection("ro_done").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); roDone = n; render(); }, () => {});
@@ -5510,6 +5629,8 @@ document.addEventListener("click", e => {
   const rs_ = t.closest("[data-rosave]"); if (rs_) { roGuardarTarea(); return; }
   const rd_ = t.closest("[data-rodel]"); if (rd_) { roBorrarTarea(rd_.dataset.rodel); return; }
   const rw_ = t.closest("[data-roweek]"); if (rw_) { const v = Number(rw_.dataset.roweek); roWeekOff = v === 0 ? 0 : roWeekOff + v; render(); return; }
+  const rn_ = t.closest("[data-renovno]"); if (rn_) { guardarFechaRenov(rn_.dataset.renovno, { noRenueva:true }); return; }
+  const rr_ = t.closest("[data-renovreset]"); if (rr_) { const k = rr_.dataset.renovreset; const n = { ...renovFechas }; delete n[k]; renovFechas = n; render(); try { db.collection("renov_fecha").doc(k).delete(); } catch (_) {} return; }
   const rp_ = t.closest("[data-roperdido]"); if (rp_) { const k = rp_.dataset.roperdido; const on = !(ro2500[k] && ro2500[k].perdido); roGuardar2500(k, { perdido:on || null }); if (on) toast("Marcada como perdida"); return; }
   const rfr_ = t.closest("[data-rofechareset]"); if (rfr_) { roGuardar2500(rfr_.dataset.rofechareset, { fecha:null }); return; }
   const rat_ = t.closest("[data-roatr]"); if (rat_) { todoFilter = rat_.dataset.roatr; todoView = "atr"; render(); try { window.scrollTo(0, 0); } catch (_) {} return; }
@@ -5604,6 +5725,8 @@ setInterval(renderUpdated, 60000);
 setInterval(() => { if (mcp && slkTkState !== "loading") loadSlackTickets(true); if (mcp && vbState !== "loading") loadVambe(true); if (mcp && segRespState !== "loading") loadSegResp(true); }, 10 * 60 * 1000);
 window.addEventListener("hashchange", () => { actOn = location.hash === "#actividad"; render(); });
 document.addEventListener("change", e => {
+  const rvf = e.target && e.target.dataset && e.target.dataset.renovfecha;
+  if (rvf) { const v = e.target.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v)) { guardarFechaRenov(rvf, { fecha:v }); toast(`Renueva el ${fmtShort(v)}: entra al Posible de ${MESES_L[Number(v.slice(5, 7)) - 1]}`); } return; }
   const rf = e.target && e.target.dataset && e.target.dataset.rofecha;
   if (rf) { const v = e.target.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v)) { roGuardar2500(rf, { fecha:v }); toast(`Renovación movida al ${fmtShort(v)}`); } return; }
   const kh = e.target && e.target.dataset && e.target.dataset.knhecho;
