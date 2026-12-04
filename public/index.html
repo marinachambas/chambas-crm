@@ -1711,16 +1711,16 @@ function renderResumen() {
         <div class="tm-v">${money(t.pronostico)}</div>
         <div class="tm-s">Máximo posible por renovar hoy <b>${money(t.esperado)}</b></div>
         <div class="tm-s">Real posible por renovar <b>${money(t.esperado - t.cancelado)}</b>${t.cancelado ? ` <span class="muted">(máximo − ${money(t.cancelado)} cancelado)</span>` : ""}</div>
-        <div class="tm-s" style="margin-top:4px">Real (ya cobrado de lo de hoy) <b class="good">${money(t.renovado)}</b> · ${t.nRen} de ${t.n} ${t.n === 1 ? "renovación" : "renovaciones"}</div>
+        <div class="tm-s" style="margin-top:4px">Real (ya cobrado de lo de hoy) <b class="good">${money(t.renovado)}</b> · ${t.nRen} de ${t.n - t.nCan} ${t.n - t.nCan === 1 ? "renovación" : "renovaciones"}${t.nCan ? ` <span class="muted">(${t.nCan} de las ${t.n} ya ${t.nCan === 1 ? "canceló" : "cancelaron"})</span>` : ""}</div>
         <div class="tm-bar" title="${esc(`Real ${money(t.renovado)} de ${money(t.esperado)} máximo posible · Esperado ${money(t.pronostico)}`)}"><div class="tm-fill${t.renovado >= t.pronostico && t.pronostico > 0 ? " over" : ""}" style="width:${t.esperado ? Math.min(100, t.renovado / t.esperado * 100) : 0}%"></div><span class="tm-dot" style="left:${t.esperado ? Math.min(100, t.pronostico / t.esperado * 100) : 0}%"></span></div>
-        <div class="tm-legend"><span>$0</span><span><i class="tm-dot-i"></i>Esperado ${money(t.pronostico)}${t.renovado >= t.pronostico && t.pronostico > 0 ? " · ✅ ya lo cruzamos" : ""}</span><span>${money(t.esperado)}</span></div>
+        <div class="tm-legend"><span><i class="tm-dot-i" style="background:#4dab9a"></i>Real ${money(t.renovado)}</span><span><i class="tm-dot-i"></i>Esperado ${money(t.pronostico)}${t.renovado >= t.pronostico && t.pronostico > 0 ? " · ✅ ya lo cruzamos" : ""}</span><span>${money(t.esperado)}</span></div>
       </div>
       <div class="today-list">${list.length ? list.map(x => {
         const [lbl, col] = RSTATE[x._e] || [x._e, "gray"];
         const done = x._e !== "pendiente" && x._e !== "reintentando";
         const pPct = Math.round(x._p * 100);
         return `<div class="tl-row${done ? " struck" : ""}${x._e === "cancelada" || x._e === "cerrada" ? " dim" : ""}"><div class="tl-name"><div class="tl-who">${contactBtns(x)}<div style="min-width:0"><div class="v-name">${esc(x.empresa || "—")}</div><div class="v-co">${esc(x.detalle)} ${metodoTag(x.metodo)}</div></div></div></div><div class="tl-amt">${money(x.amount)}</div><div class="tl-p ${pPct < 15 ? "zero" : pPct < 30 ? "low" : "good"}" title="Probabilidad de renovación">${pPct}%</div><span class="tag ${col}">${x._e === "renovado" ? "✓ " : ""}${lbl}</span></div>`;
-      }).join("") : `<div class="muted" style="padding:12px">No hay renovaciones programadas para hoy</div>`}</div>
+      }).join("") : `<div class="muted" style="padding:12px">No hay renovaciones programadas para hoy</div>`}${cancelHoy.length ? `<div class="tl-row clickable" data-cancelhoy role="button" tabindex="0" style="cursor:pointer"><div class="tl-name"><div class="v-co">${cancelHoy.length} ${cancelHoy.length === 1 ? "renovación de hoy ya canceló" : "renovaciones de hoy ya cancelaron"} (${money(cancelHoy.reduce((a, x) => a + x.amount, 0))}): ${cancelHoy.map(x => esc(x.empresa || x.email || "")).join(", ")} · <u>ver cancelaciones</u></div></div></div>` : ""}</div>
     </div>
     ${bloqueOtros}
     <div class="today-cards">
@@ -1800,9 +1800,9 @@ function renderMes() {
         <div class="tm-v">${money(t.pronostico)}</div>
         <div class="tm-s">Máximo posible por renovar este mes <b>${money(t.esperado)}</b> <span class="muted">· fijo</span></div>
         <div class="tm-s">Real posible por renovar <b>${money(t.esperado - t.cancelado)}</b>${t.cancelado ? ` <span class="muted">(máximo − ${money(t.cancelado)} de ${t.nCan} ${t.nCan === 1 ? "cancelación" : "cancelaciones"})</span>` : ""}</div>
-        <div class="tm-s" style="margin-top:4px">Real (ya cobrado) <b class="good">${money(t.renovado)}</b> · ${t.nRen} de ${t.n} renovaciones</div>
+        <div class="tm-s" style="margin-top:4px">Real (ya cobrado) <b class="good">${money(t.renovado)}</b> · ${t.nRen} de ${t.n - t.nCan} renovaciones${t.nCan ? ` <span class="muted">(${t.nCan} de las ${t.n} ya cancelaron)</span>` : ""}</div>
         <div class="tm-bar" title="${esc(`Real ${money(t.renovado)} de ${money(t.esperado)} máximo posible · Esperado ${money(t.pronostico)}`)}"><div class="tm-fill${over ? " over" : ""}" style="width:${t.esperado ? Math.min(100, t.renovado / t.esperado * 100) : 0}%"></div><span class="tm-dot" style="left:${t.esperado ? Math.min(100, t.pronostico / t.esperado * 100) : 0}%"></span></div>
-        <div class="tm-legend"><span>$0</span><span><i class="tm-dot-i"></i>Esperado ${money(t.pronostico)}${over ? " · ✅ ya lo cruzamos" : ""}</span><span>${money(t.esperado)}</span></div>
+        <div class="tm-legend"><span><i class="tm-dot-i" style="background:#4dab9a"></i>Real ${money(t.renovado)}</span><span><i class="tm-dot-i"></i>Esperado ${money(t.pronostico)}${over ? " · ✅ ya lo cruzamos" : ""}</span><span>${money(t.esperado)}</span></div>
       </div>
       <div class="today-list"><div class="tl-row" style="font-size:12px;color:var(--text-3)"><div>Semana</div><div>Esperado</div><div>Real</div></div>${weekList}</div>
     </div>
