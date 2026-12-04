@@ -1627,6 +1627,8 @@ function renovSum(list) {
   const o = { esperado:0, renovado:0, pendiente:0, pronostico:0, cancelado:0, perdido:0, n:0, nRen:0, nCan:0 };
   list.forEach(x => {
     const e = x._e;
+    // renovaciones fuera del Posible: suman a Renovado (y al pronóstico) pero no al Posible
+    if (x.extra) { o.renovado += x.paid; o.pronostico += x.paid; o.fuera = (o.fuera || 0) + x.paid; o.nFuera = (o.nFuera || 0) + 1; return; }
     // el Posible es fijo: las cancelaciones siguen contando en lo posible (solo bajan el pronóstico)
     o.esperado += x.amount; o.n++;
     if (e === "cancelada" || e === "cerrada") { o.cancelado += x.amount; o.nCan++; return; }
@@ -1796,6 +1798,7 @@ function renderMes() {
     </div>
   </div>
   <div class="rsec"><div class="rsec-h">Proyección por semana</div>${chart}${table}</div>
+  <div class="ro-grid">${cardHojaReal(localToday().slice(0, 7))}${cardHojaReal(mesAtras(localToday().slice(0, 7), 1))}</div>
   <div class="foot">Posible = paquetes mensuales ($1,160 o menos, o múltiplos de $1,160) pagados el mes anterior + paquetes de $2,500 pagados hace dos meses (bimestral), según la hoja Revenue; queda fijo desde el día 1 · no incluye compras nuevas del mes · Pronóstico = posible × probabilidad de renovar (semáforo de la cuenta + tareas, respuestas, pauta y 🚩) · Renovado = su cobro de renovación en la pestaña del mes (o Stripe para los de $2,500)</div>`;
 }
 let insView = "canc90";
@@ -3745,6 +3748,60 @@ function renov2500Mes(ym) {
   });
   return out;
 }
+// ---------- Renovaciones vs upsell real (hoja vs real) ----------
+// Real: upsell real = lo que pagó − su renovación esperada de ese mes (si tenía una); esa parte se cuenta como renovación.
+// Renovación esperada del mes M = pagos mensuales de M-1 + paquetes de $2,500 de M-2 del mismo correo.
+let sheetVentasAll = [], upMes = "";
+function realMes(ym) {
+  const vs = sheetVentasAll.filter(v => v.d.slice(0, 7) === ym);
+  if (!vs.length) return null;
+  const m1 = mesAtras(ym, 1), m2 = mesAtras(ym, 2);
+  const tieneAnt = sheetVentasAll.some(v => v.d.slice(0, 7) === m1) && sheetVentasAll.some(v => v.d.slice(0, 7) === m2);
+  const esp = {};
+  sheetVentasAll.forEach(v => { const em = normEmail(v.cliente), m = v.d.slice(0, 7); if ((m === m1 && esMensual(v.monto)) || (m === m2 && es2500(v.monto))) (esp[em] ||= []).push(v.monto); });
+  Object.values(esp).forEach(l => l.sort((a, b) => a - b));
+  const tipo = v => /renovaci/i.test(v.tipo) ? "ren" : /upsell/i.test(v.tipo) ? "up" : /inicial/i.test(v.tipo) ? "ini" : "otro";
+  const hoja = { ren:0, up:0, ini:0, otro:0 };
+  vs.forEach(v => { hoja[tipo(v)] += v.monto; });
+  // las renovaciones usan primero su renovación esperada; luego los upsells
+  vs.filter(v => tipo(v) === "ren").forEach(v => { const l = esp[normEmail(v.cliente)]; if (l && l.length) l.shift(); });
+  let pasa = 0; const detalle = [];
+  vs.filter(v => tipo(v) === "up").sort((a, b) => a.d.localeCompare(b.d)).forEach(v => {
+    const l = esp[normEmail(v.cliente)], base = l && l.length ? l.shift() : 0, parte = Math.min(base, v.monto);
+    pasa += parte; detalle.push({ ...v, base, real:v.monto - parte });
+  });
+  const total = hoja.ren + hoja.up + hoja.ini + hoja.otro;
+  return { ym, tieneAnt, hoja:{ ...hoja, total }, real:{ ren:hoja.ren + pasa, up:hoja.up - pasa, ini:hoja.ini, otro:hoja.otro, total }, pasa, detalle };
+}
+function mesesConVentas() { return [...new Set(sheetVentasAll.map(v => v.d.slice(0, 7)))].sort(); }
+const nomMes = ym => { const s = MESES_L[Number(ym.slice(5)) - 1]; return s[0].toUpperCase() + s.slice(1) + " " + ym.slice(0, 4); };
+function tablaHojaReal(r) {
+  const fila = (l, a, b, strong) => `<tr${strong ? ' class="daytotal"' : ""}><td>${strong ? `<b>${l}</b>` : l}</td><td class="num">${strong ? `<b>${money(a)}</b>` : money(a)}</td><td class="num">${strong ? `<b>${money(b)}</b>` : `<b>${money(b)}</b>`}${a !== b && !strong ? ` <span class="small ${b > a ? "good" : "zero"}">${b > a ? "+" : "−"}${money(Math.abs(b - a))}</span>` : ""}</td></tr>`;
+  return `<div class="tablewrap"><table style="min-width:460px"><thead><tr><th><button>Concepto</button></th><th class="num"><button>Sheet</button></th><th class="num"><button>Real</button></th></tr></thead><tbody>
+    ${fila("Renovaciones", r.hoja.ren, r.real.ren)}${fila("Upsells", r.hoja.up, r.real.up)}${fila("Nuevos (Inicial)", r.hoja.ini, r.real.ini)}${r.hoja.otro ? fila("Otros", r.hoja.otro, r.real.otro) : ""}${fila("Total", r.hoja.total, r.real.total, true)}</tbody></table></div>`;
+}
+function cardHojaReal(ym) {
+  const r = realMes(ym); if (!r) return "";
+  return `<div class="ro-card"><div class="ro-card-h"><b>${esc(nomMes(ym))}: sheet vs real</b><span class="small muted">upsell real = lo que pagó − su renovación esperada</span></div>${tablaHojaReal(r)}
+    <div class="small muted" style="margin-top:6px">${r.pasa ? `${money(r.pasa)} de upsells eran la renovación esperada de esas cuentas y pasan a renovaciones; el total no cambia.` : "Ningún upsell de este mes tenía renovación esperada: queda igual que el sheet."} Detalle en la pestaña Upsells.</div></div>`;
+}
+function renderUpsells() {
+  if (sheetState === "idle") loadSheet();
+  if (sheetState === "loading" && !sheetVentasAll.length) return skeleton();
+  if (sheetState === "error") return `<div class="state"><b>No se pudo leer la hoja de Revenue</b><button data-sheetretry>Intentar de nuevo</button></div>`;
+  const meses = mesesConVentas().filter(m => realMes(m) && realMes(m).tieneAnt);
+  if (!meses.length) return `<div class="state"><b>No hay meses para comparar</b></div>`;
+  if (!meses.includes(upMes)) upMes = meses[meses.length - 1];
+  const rs = meses.map(realMes);
+  const H = 130, maxU = Math.max(1, ...rs.map(r => Math.max(r.hoja.up, r.real.up)));
+  const chart = `<div class="wchart" style="grid-template-columns:repeat(${rs.length},1fr);max-width:${Math.max(360, rs.length * 90)}px">${rs.map(r => `<div class="wcol${r.ym === upMes ? " today" : ""}" title="${esc(`${nomMes(r.ym)}\nUpsell en el sheet ${money(r.hoja.up)}\nUpsell real ${money(r.real.up)}`)}"><div class="wv">${money(r.real.up)}</div><div class="wbars" style="height:${H}px"><div class="wb exp" style="width:20px;height:${r.hoja.up / maxU * H}px"></div><div class="wb ren" style="width:20px;height:${r.real.up / maxU * H}px"></div></div><div class="wd">${esc(nomMes(r.ym).slice(0, 3))}<br><span class="muted">${r.ym.slice(2, 4)}</span></div></div>`).join("")}</div><div class="wlegend"><span><i style="background:var(--line-strong)"></i>Upsell en el sheet</span><span><i style="background:#4dab9a"></i>Upsell real</span></div>`;
+  const tabla = `<div class="tablewrap" style="margin-top:16px"><table style="min-width:820px"><thead><tr><th><button>Mes</button></th><th class="num"><button>Renovaciones (sheet)</button></th><th class="num"><button>Renovaciones (real)</button></th><th class="num"><button>Upsells (sheet)</button></th><th class="num"><button>Upsells (real)</button></th><th class="num"><button>Nuevos</button></th><th class="num"><button>Total</button></th></tr></thead><tbody>${rs.slice().reverse().map(r => `<tr class="${r.ym === upMes ? "daytoday" : ""}" data-upmes="${r.ym}" style="cursor:pointer"><td>${esc(nomMes(r.ym))}</td><td class="num">${money(r.hoja.ren)}</td><td class="num"><b>${money(r.real.ren)}</b></td><td class="num">${money(r.hoja.up)}</td><td class="num"><b>${money(r.real.up)}</b></td><td class="num">${money(r.hoja.ini)}</td><td class="num">${money(r.hoja.total)}</td></tr>`).join("")}</tbody></table></div>`;
+  const r = realMes(upMes);
+  const det = r.detalle.length ? `<div class="tablewrap" style="margin-top:10px"><table style="min-width:640px"><thead><tr><th><button>Fecha</button></th><th><button>Cliente</button></th><th class="num"><button>Pagó</button></th><th class="num"><button>Renovación esperada</button></th><th class="num"><button>Upsell real</button></th></tr></thead><tbody>${r.detalle.map(v => `<tr><td>${esc(fmtShort(v.d))}</td><td>${esc(roCuenta(v.cliente).empresa || v.cliente)}${roCuenta(v.cliente).empresa !== v.cliente ? `<div class="small muted">${esc(v.cliente)}</div>` : ""}</td><td class="num">${money(v.monto)}</td><td class="num">${v.base ? money(v.base) : '<span class="muted">—</span>'}</td><td class="num"><b>${money(v.real)}</b></td></tr>`).join("")}</tbody></table></div>` : `<div class="small muted" style="margin-top:8px">No hubo upsells en ${esc(nomMes(upMes))}.</div>`;
+  return `<div class="rsec"><div class="rsec-h">Upsells: sheet vs real, mes a mes</div>${chart}${tabla}</div>
+    <div class="rsec"><div class="rsec-h">${esc(nomMes(upMes))}</div>${tablaHojaReal(r)}${det}</div>
+    <div class="foot">Upsell real = lo que pagó − su renovación esperada de ese mes (pagos mensuales del mes anterior o paquete de $2,500 de hace dos meses del mismo correo); esa parte se cuenta como renovación y el total del mes no cambia · si su renovación ya se pagó aparte como “Renovación”, el upsell cuenta completo · “—” = no tenía renovación esperada · clic en un mes para ver su detalle</div>${sheetNote()}`;
+}
 // ---------- Posible y Pronóstico de renovaciones del mes ----------
 // Posible del mes M (fijo; solo cambia si cambia la hoja Revenue de meses anteriores):
 //  · cada pago del mes M-1 de un paquete mensual ($1,160 o menos, o múltiplos de $1,160) renueva el mismo día en M
@@ -3782,15 +3839,24 @@ function posibleMes(ym) {
     else if (!esMensual(v.monto) && !es2500(v.monto)) { const f = renovFechas[keyOtro(v)]; if (f && f.fecha && f.fecha.slice(0, 7) === ym) items.push({ ...base, d:f.fecha, clase:"otro" }); }
   });
   // estado: cobro de renovación del mes (hoja), Stripe para los de $2,500, NO RENUEVA en la pestaña de renovaciones, botón Perdido
-  const ventasMes = (sheetVentas3 || []).filter(v => v.d.slice(0, 7) === ym && /renovaci/i.test(v.tipo));
+  // cobros del mes en la hoja (el monto de la hoja siempre manda): renovaciones y upsells (un upsell = renovó su paquete y compró uno más grande)
+  const ventasMes = (sheetVentas3 || []).filter(v => v.d.slice(0, 7) === ym && /renovaci|upsell/i.test(v.tipo));
+  const esUp = v => /upsell/i.test(v.tipo);
   const usados = new Set();
   const noRen = new Set((((sheetRenovMes || {})[ym]) || []).filter(x => x.estatus === "NO RENUEVA").map(x => normEmail(x.cliente)));
   items.sort((a, b) => a.d.localeCompare(b.d));
   items.forEach(x => {
     x.estatus = ""; x.nota = "";
     const ov = ro2500[roKey(x)]; if (ov && ov.fecha) x.d = ov.fecha;
-    const i = ventasMes.findIndex((v, j) => !usados.has(j) && normEmail(v.cliente) === x.cliente);
-    if (i >= 0) { usados.add(i); x.estatus = "PAGADO"; x.pagado = ventasMes[i].monto; x.pagadoD = ventasMes[i].d; return; }
+    let i = ventasMes.findIndex((v, j) => !usados.has(j) && !esUp(v) && normEmail(v.cliente) === x.cliente);
+    if (i < 0) i = ventasMes.findIndex((v, j) => !usados.has(j) && esUp(v) && normEmail(v.cliente) === x.cliente);
+    if (i >= 0) {
+      const v = ventasMes[i]; usados.add(i); x.estatus = "PAGADO"; x.pagadoD = v.d;
+      // upsell: cuenta como cuenta renovada (tasa de renovación) pero su monto no se suma a Renovado (va en upsell)
+      if (esUp(v)) { x.viaUpsell = true; x.pagado = 0; x.upsellMonto = v.monto; x.nota = `Renovó vía upsell: pagó ${money(v.monto)} · upsell real ${money(Math.max(0, v.monto - x.monto))}`; }
+      else x.pagado = v.monto;
+      return;
+    }
     if (x.clase === "2500") {
       const st = stripeInfo(x.cliente, ym);
       if (st && st.ren) { x.estatus = "PAGADO"; x.pagado = st.ren.m || 2500; x.pagadoD = st.ren.d; return; }
@@ -3800,7 +3866,9 @@ function posibleMes(ym) {
     if (!x.estatus && noRen.has(x.cliente)) { x.estatus = "NO RENUEVA"; x.nota = x.nota || "NO RENUEVA en la hoja"; }
     if (!x.estatus && ov && ov.perdido) { x.estatus = "NO RENUEVA"; x.nota = "Marcado como perdido"; }
   });
-  items.extra = ventasMes.filter((v, j) => !usados.has(j));
+  // renovaciones de la hoja que no estaban en el Posible: igual cuentan en Renovado (el monto de la hoja manda); los upsells sin paquete previo son solo upsell
+  items.extra = ventasMes.filter((v, j) => !usados.has(j) && !esUp(v));
+  items.upsellSolo = ventasMes.filter((v, j) => !usados.has(j) && esUp(v));
   _posMemo[ym] = { k:memoK, t:Date.now(), v:items };
   return items;
 }
@@ -3920,12 +3988,12 @@ function roCaso(x) {
   if (!venta && x.estatus === "PAGADO" && mNota) { const m = num(mNota[1].replace(/,/g, "")); if (m > 0) venta = { monto:m, d, tipo:"Renovación (comentario)" }; }
   const renovo = x.estatus === "PAGADO" || !!venta, menor = !!(venta && venta.monto < 2500);
   const perdido = !renovo && (!!info.perdido || x.estatus === "NO RENUEVA");
-  const est = renovo ? (menor ? [`Renovó con paquete menor (${money(venta.monto)})`, "green"] : ["Renovó", "green"]) : perdido ? [info.perdido ? "Perdido" : "No renueva", "gray"] : hechas.length ? ["Contactada · pendiente", "yellow"] : ["Sin contacto", "red"];
+  const est = renovo ? (x.viaUpsell ? ["Renovó vía upsell", "green"] : menor ? [`Renovó con paquete menor (${money(venta.monto)})`, "green"] : ["Renovó", "green"]) : perdido ? [info.perdido ? "Perdido" : "No renueva", "gray"] : hechas.length ? ["Contactada · pendiente", "yellow"] : ["Sin contacto", "red"];
   // vacantes que publicó la cuenta desde la compra de su paquete (vacantes creadas; si no hay dato de la base, publicaciones del plan)
   const pubs = c.db ? c.db.vacs.filter(p => p >= compra).length : c.acc && pubsAcc[c.acc] ? [...new Set(pubsAcc[c.acc])].filter(p => p >= compra).length : null;
   const cupo = (c.pack && c.pack.cupo) || 5;
   const metodo = x.metodo || metodoDe(x.cliente) || ((sheetTotales[String(x.cliente).toLowerCase()] || {}).metodo) || "";
-  return { ...x, ...c, key:roKey(x), d, dHoja:x.d, editada:!!info.fecha && info.fecha !== x.d, owner, sinNadie, compra, total:docs.length, hechas:hechas.length, ult, venta, renovo, menor, perdido, perdidoManual:!!info.perdido, est, pubs, cupo, metodo, fallo:renovo ? "" : x.fallo ? `Cobro fallido el ${fmtShort(x.d)}` : roFallo(x.cliente, c.pack, compra), nota:x.nota || "", tipos:[...new Set(docs.map(([, dd]) => (dd.snap && dd.snap.grupo) || dd.tipo))] };
+  return { ...x, ...c, key:roKey(x), d, dHoja:x.d, editada:!!info.fecha && info.fecha !== x.d, owner, sinNadie, compra, total:docs.length, hechas:hechas.length, ult, venta, renovo, menor, perdido, perdidoManual:!!info.perdido, est, pubs, cupo, metodo, viaUpsell:!!x.viaUpsell, fallo:renovo ? "" : x.fallo ? `Cobro fallido el ${fmtShort(x.d)}` : roFallo(x.cliente, c.pack, compra), nota:x.nota || "", tipos:[...new Set(docs.map(([, dd]) => (dd.snap && dd.snap.grupo) || dd.tipo))] };
 }
 function roCasos2500(ini, fin) {
   const meses = [...new Set([ini.slice(0, 7), fin.slice(0, 7)])];
@@ -3953,7 +4021,8 @@ function roGrafMes() {
   const casos = posibleMes(ym).filter(x => x.clase === "2500").map(roCaso);
   if (!casos.length) return "";
   const cat = [
-    ["Renovó $2,500", "#4dab9a", c => c.renovo && !c.menor, c => (c.venta ? c.venta.monto : 2500)],
+    ["Renovó $2,500", "#4dab9a", c => c.renovo && !c.menor && !c.viaUpsell, c => (c.venta ? c.venta.monto : 2500)],
+    ["Renovó vía upsell", "#7fbfae", c => c.viaUpsell, () => 2500],
     ["Renovó paquete menor", "#9ad0c2", c => c.menor, c => c.venta.monto],
     ["Pendiente", "#e9b949", c => !c.renovo && !c.perdido, () => 2500],
     ["Perdido", "#e03e3e", c => c.perdido, () => 2500],
@@ -3961,7 +4030,7 @@ function roGrafMes() {
   const tot = casos.length, totM = tot * 2500;
   const g = cat.map(([l, col, f, m]) => { const xs = casos.filter(f); return { l, col, n:xs.length, m:xs.reduce((s, c) => s + m(c), 0) }; });
   const bajo = casos.filter(c => c.menor).reduce((s, c) => s + (2500 - c.venta.monto), 0);
-  const gm = [...g.slice(0, 2), { l:"Diferencia por bajar de paquete", col:"#c7c6c3", n:0, m:bajo }, ...g.slice(2)];
+  const gm = [...g.slice(0, 3), { l:"Diferencia por bajar de paquete", col:"#c7c6c3", n:0, m:bajo }, ...g.slice(3)];
   const barra = (arr, val, total, fmt) => `<div class="ro-stack">${arr.filter(x => val(x) > 0).map(x => `<div style="width:${val(x) / total * 100}%;background:${x.col}" title="${esc(`${x.l}: ${fmt(val(x))} (${Math.round(val(x) / total * 100)}%)`)}">${val(x) / total >= .08 ? `${Math.round(val(x) / total * 100)}%` : ""}</div>`).join("")}</div>`;
   const leyenda = (arr, val, total, fmt) => `<div class="ro-leg">${arr.filter(x => val(x) > 0 || x.n).map(x => `<span><i style="background:${x.col}"></i>${esc(x.l)} <b>${esc(fmt(val(x)))}</b> <span class="muted">${Math.round(val(x) / total * 100)}%</span></span>`).join("")}</div>`;
   const nf = v => `${v} ${v === 1 ? "cliente" : "clientes"}`;
@@ -4084,7 +4153,12 @@ function renderRoStatus() {
   const ini = pronSnaps[ym + "-01"], act = pronosticoMes();
   const dias = Object.keys(pronSnaps).filter(k => k.startsWith(ym)).sort();
   const posM = posibleMes(ym), pagadosM = posM.filter(x => x.estatus === "PAGADO");
-  const ptsReal = []; for (let d = 1; d <= dHoy; d++) ptsReal.push([d, pagadosM.filter(x => Number(String(x.pagadoD || x.d).slice(8, 10)) <= d && String(x.pagadoD || x.d).slice(0, 7) === ym).reduce((s, x) => s + (x.pagado || x.monto), 0)]);
+  const extrasM = posM.extra || [];
+  const ptsReal = []; for (let d = 1; d <= dHoy; d++) ptsReal.push([d, pagadosM.filter(x => Number(String(x.pagadoD || x.d).slice(8, 10)) <= d && String(x.pagadoD || x.d).slice(0, 7) === ym).reduce((s, x) => s + (x.pagado != null ? x.pagado : x.monto), 0) + extrasM.filter(v => Number(v.d.slice(8, 10)) <= d).reduce((s, v) => s + v.monto, 0)]);
+  const renHoja = pagadosM.filter(x => !x.viaUpsell).reduce((s, x) => s + x.pagado, 0) + extrasM.reduce((s, v) => s + v.monto, 0);
+  // upsell real = lo que pagó − su renovación esperada (los upsells sin paquete previo cuentan completos)
+  const renUp = pagadosM.filter(x => x.viaUpsell), upSolo = (posM.upsellSolo || []).reduce((s, v) => s + v.monto, 0);
+  const upTotal = renUp.reduce((s, x) => s + (x.upsellMonto || 0), 0) + upSolo, upNeto = renUp.reduce((s, x) => s + Math.max(0, (x.upsellMonto || 0) - x.monto), 0) + upSolo;
   const comp = ["mensual", "2500", "otro"].map(k => { const xs = posM.filter(x => x.clase === k); return { k, n:xs.length, m:xs.reduce((s, x) => s + x.monto, 0) }; });
   const extra = posM.extra || [], otrosPend = pagosOtros().filter(o => !o.info).length;
   const em25 = new Set(posM.filter(x => x.clase === "2500").map(x => x.cliente));
@@ -4101,7 +4175,8 @@ function renderRoStatus() {
     ${lineChart([{ name:"Pronóstico (cómo se ha movido)", color:"#2383e2", pts:ptsPron, w:2.5 }, { name:"Renovado real acumulado", color:"#4dab9a", pts:ptsReal, w:2.5 }], new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)), 0).getDate(), money, { label:"Pronóstico vs real", hline:ini ? { v:ini.pronostico, color:"#9b9a97", label:"Inicial" } : null })}
     <div class="ro-mini" style="margin-top:8px">${comp.filter(c => c.n || c.k !== "otro").map(c => `<div>${c.k === "mensual" ? `Paquetes mensuales pagados en ${esc(nom(meses[1]))}` : c.k === "2500" ? `Paquetes de $2,500 pagados en ${esc(nom(meses[2]))}` : "Otros paquetes con fecha de Rodrigo"}: <b>${c.n}</b> · ${money(c.m)}</div>`).join("")}
       ${otrosPend ? `<div class="zero">${otrosPend} ${otrosPend === 1 ? "pago" : "pagos"} con monto distinto sin fecha de renovación: Rodrigo los tiene en su To-do (Everyday) y entran al Posible cuando ponga la fecha</div>` : ""}
-      ${extra.length ? `<div class="muted">Además entraron ${extra.length} ${extra.length === 1 ? "renovación" : "renovaciones"} (${money(extra.reduce((s, v) => s + v.monto, 0))}) que no estaban en el Posible (no aparece su pago en los meses anteriores de la hoja)</div>` : ""}
+      <div>Renovado: <b class="good">${money(renHoja)}</b> (renovaciones de la hoja)${renUp.length ? ` · ${renUp.length} ${renUp.length === 1 ? "cuenta renovó" : "cuentas renovaron"} vía upsell: cuentan en la tasa de renovación pero su monto va en upsell` : ""}${upTotal ? ` · upsell del mes en la hoja ${money(upTotal)}, de eso <b>${money(upNeto)}</b> es upsell real (lo que pagó − su renovación esperada)` : ""}</div>
+      ${extra.length ? `<div class="muted">De lo renovado, ${extra.length} ${extra.length === 1 ? "renovación" : "renovaciones"} (${money(extra.reduce((s, v) => s + v.monto, 0))}) no estaban en el Posible: su pago anterior no aparece en los meses anteriores de la hoja (puede ser otro correo o un paquete con otra vigencia)</div>` : ""}
       ${faltan25.length ? `<div class="zero">${faltan25.length} ${faltan25.length === 1 ? "suscripción" : "suscripciones"} de $2,500 renuevan este mes según Stripe pero su pago no está en ${esc(nom(meses[2]))} de la hoja: ${faltan25.slice(0, 6).map(z => esc(z.email)).join(", ")}${faltan25.length > 6 ? "…" : ""}</div>` : ""}</div>
     <div class="small muted" style="margin-top:6px">Pronóstico = cada renovación posible × su probabilidad: semáforo de la cuenta (Sana 75%, Moderada 50%, Crítica 25%; los de $2,500 con el semáforo de su paquete; sin semáforo 35%) +10 si se hizo una tarea con la cuenta en su ciclo, +10 si el cliente escribió por Kapso, +10 si su vacante está pautada, −15 si tiene 🚩 · cobro fallido ×0.5 · transferencia/Oxxo 5% hasta que pague · renovado 100% · canceló 0%.${ini && ini.recalculado ? " El inicial del 1 se recalculó con el Posible y la probabilidad de cada renovación como si nada se hubiera cobrado todavía." : ""}</div>
     ${tablaDias}</div>`;
@@ -4565,11 +4640,11 @@ async function loadSheet(fresh = false) {
     }
     sheetRows = out; sheetTab = name; sheetAt = Date.now(); sheetState = "ok"; sheetErr = "";
     try {
-      const tot = {};
+      const tot = {}; const todas = [];
       wb.SheetNames.forEach(nm => { const m = norm(nm).match(/^(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)(\d{4})$/); if (!m) return;
         const Mi = MES_HOJA.findIndex(x => norm(x) === m[1]) + 1;
-        parseVentas(wb, XLSX, Number(m[2]), Mi).forEach(v => { const k = v.cliente.toLowerCase(); const t = tot[k] || (tot[k] = { monto:0, pagos:0, ultimo:"", metodo:"", metodos:{}, renMeses:{}, pagoMeses:{} }); t.monto += v.monto; t.pagos++; t.pagoMeses[v.d.slice(0, 7)] = 1; if (/renovaci/i.test(v.tipo)) t.renMeses[v.d.slice(0, 7)] = 1; if (v.metodo) t.metodos[v.metodo] = (t.metodos[v.metodo] || 0) + 1; if (v.d >= t.ultimo) { t.ultimo = v.d; if (v.metodo) t.metodo = v.metodo; } }); });
-      sheetTotales = tot;
+        parseVentas(wb, XLSX, Number(m[2]), Mi).forEach(v => { todas.push(v); const k = v.cliente.toLowerCase(); const t = tot[k] || (tot[k] = { monto:0, pagos:0, ultimo:"", metodo:"", metodos:{}, renMeses:{}, pagoMeses:{} }); t.monto += v.monto; t.pagos++; t.pagoMeses[v.d.slice(0, 7)] = 1; if (/renovaci/i.test(v.tipo)) t.renMeses[v.d.slice(0, 7)] = 1; if (v.metodo) t.metodos[v.metodo] = (t.metodos[v.metodo] || 0) + 1; if (v.d >= t.ultimo) { t.ultimo = v.d; if (v.metodo) t.metodo = v.metodo; } }); });
+      sheetTotales = tot; sheetVentasAll = todas;
     } catch (_) {}
     const Mp = M === 1 ? 12 : M - 1, Yp = M === 1 ? Y - 1 : Y;
     try { sheetVentas = [...parseVentas(wb, XLSX, Y, M), ...parseVentas(wb, XLSX, Yp, Mp)]; } catch (_) { sheetVentas = []; }
@@ -4608,8 +4683,12 @@ function sheetToRenov(d0, d1) {
     const estado = x.estatus === "PAGADO" ? "renovado" : x.estatus === "NO RENUEVA" ? "cancelada" : x.fallo ? "reintentando" : "pendiente";
     return { tipo:"hoja", clase:x.clase, pid:`pos:${x.key}`, acc:c.acc || "", empresa:c.empresa || x.cliente, email:x.cliente, metodo:x.metodo,
       detalle:`${ETQ[x.clase] || "Paquete"} · pagó ${money(x.monto)} el ${fmtShort(x.pagoD)}${x.estatus === "PAGADO" && x.pagado !== x.monto ? ` · renovó por ${money(x.pagado)}` : ""}`,
-      amount:x.monto, paid:x.estatus === "PAGADO" ? x.pagado : null, due:x.d, hora:"", renov_at:estado === "renovado" ? (x.pagadoD || x.d) : null, estado, motivo:x.nota || "", fila:x.key, fallo:!!x.fallo };
-  });
+      amount:x.monto, paid:x.estatus === "PAGADO" ? x.pagado : null, due:x.d, hora:"", renov_at:estado === "renovado" ? (x.pagadoD || x.d) : null, estado, motivo:x.nota || "", fila:x.key, fallo:!!x.fallo, viaUpsell:!!x.viaUpsell };
+  }).concat(meses.flatMap(m => posibleMes(m).extra || []).filter(v => v.d >= d0 && v.d < d1).map((v, i) => {
+    const c = roCuenta(v.cliente);
+    return { tipo:"hoja", clase:"extra", extra:true, pid:`ext:${normEmail(v.cliente)}|${v.d}|${i}`, acc:c.acc || "", empresa:c.empresa || v.cliente, email:normEmail(v.cliente), metodo:v.metodo,
+      detalle:`Renovación que no estaba en el Posible · ${money(v.monto)}`, amount:v.monto, paid:v.monto, due:v.d, hora:"", renov_at:v.d, estado:"renovado", motivo:"", fila:"ext" + i };
+  }));
 }
 const sheetNote = () => sheetState === "ok" ? `<div class="small muted" style="margin-top:10px">Fuente: hoja <b>Revenue › ${esc(sheetTab)}</b> · leída ${esc(ago(sheetAt))} · <a href="https://docs.google.com/spreadsheets/d/${REV_SHEET_ID}/edit" target="_blank" rel="noopener">abrir hoja</a></div>`
   : sheetState === "loading" ? `<div class="note">Leyendo la hoja de Revenue…</div>`
@@ -5313,7 +5392,7 @@ function renderInner() {
   $("seg").innerHTML = fList.map(f => `<button aria-pressed="${f.id === filterId}" data-filter="${f.id}">${esc(f.label)}${loadState === "ok" ? `<span class="n">${f.id === "all" && section === "pauta" ? Object.values(pautaDocs).filter(d => d && d.status === "Pautada").length : fBase.filter(f.test).length}</span>` : ""}</button>`).join("");
   if (section === "sop") { const si = sopItems(); $("seg").innerHTML = [["si", "Escribió"], ["no", "No escribió"], ["kapso", "Kapso"]].map(([id, l]) => `<button aria-pressed="${sopStage === id}" data-sstage="${id}">${l}<span class="n">${id === "kapso" ? Object.values(kNotas).filter(x => x.estado !== "cambio").length : si.filter(x => (id === "si") === !!x.k).length}</span></button>`).join(""); }
   if (section === "fact") { const fi = factItems(); $("seg").innerHTML = FACT_TABS.map(([id, l]) => `<button aria-pressed="${factStage === id}" data-fstage="${id}">${l}<span class="n">${fi.filter(x => x.etapa === id).length}</span></button>`).join(""); }
-  if (section === "cal") $("seg").innerHTML = [["todas", "Todas"], ["resumen", "Resumen"], ["mes", "Proyección del mes"], ["pack", "$2,500"], ["riesgo", "Riesgo"]].map(([id, l]) => `<button aria-pressed="${calView === id}" data-calview="${id}">${l}${id === "riesgo" && riskRows.length ? `<span class="n">${riskRows.length}</span>` : ""}</button>`).join("");
+  if (section === "cal") $("seg").innerHTML = [["todas", "Todas"], ["resumen", "Resumen"], ["mes", "Proyección del mes"], ["upsell", "Upsells"], ["pack", "$2,500"], ["riesgo", "Riesgo"]].map(([id, l]) => `<button aria-pressed="${calView === id}" data-calview="${id}">${l}${id === "riesgo" && riskRows.length ? `<span class="n">${riskRows.length}</span>` : ""}</button>`).join("");
   $("note").innerHTML = (loadState === "error" && raw.length ? `<div class="note">No se pudo actualizar desde Chambas. Estás viendo los últimos datos cargados.</div>` : "") + (dbNote ? `<div class="note">${esc(dbNote)}</div>` : "") + (raw.length && kapsoNote() ? `<div class="note">${esc(kapsoNote())}</div>` : "");
   const nNotif = segKAbiertos().length;
   $("sect").innerHTML = [["seg", "Seguimiento"], ["cal", "Renovaciones"], ["pauta", "Pauta"], ["fact", "Facturas"], ["sop", "Soporte"], ["ins", "Insights"], ["todo", "To-do"], ["notif", "Seguimiento"]].map(([id, l]) => `<button role="tab" aria-selected="${section === id}" data-section="${id}">${l}${id === "notif" && nNotif ? `<span class="nbadge">${nNotif}</span>` : ""}</button>`).join("");
@@ -5332,6 +5411,7 @@ function renderInner() {
     if (packState === "idle") { loadPack(); } if (cohState === "idle") loadCoh(); $("content").innerHTML = sw + renderPack(); return; }
   if (section === "cal" && calView === "mes") { if (riskState === "idle") loadRisk(); if (renewState === "idle") loadRenewals(); if (renovMState === "idle") { loadRenovM(); return; } $("content").innerHTML = renderMes(); return; }
   if (section === "cal" && calView === "resumen") { if (riskState === "idle") loadRisk(); if (renewState === "idle") loadRenewals(); if (renovState === "idle") { loadRenov(); return; } $("content").innerHTML = renderResumen(); return; }
+  if (section === "cal" && calView === "upsell") { $("content").innerHTML = renderUpsells(); return; }
   if (section === "cal" && calView === "riesgo") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderRisk(); if (openId) renderPanel(); return; }
   if (section === "cal" && raw.length) { const sf = filterId; filterId = "all"; const calList = visible(); filterId = sf; $("content").innerHTML = renderCal(calList); if (openId) renderPanel(); else if (dayId) renderDayPanel(); return; }
   if (section === "pauta" && raw.length) { if (!(document.activeElement && document.activeElement.dataset && document.activeElement.dataset.campana)) $("content").innerHTML = renderPautaTab(); if (openId) renderPanel(); return; }
@@ -5611,6 +5691,7 @@ document.addEventListener("click", e => {
   const dy = t.closest("[data-day]"); if (dy) { openDay(dy.dataset.day); return; }
   if (t.closest("[data-retry]")) { load(true); return; }
   if (t.id === "refresh") { if (autoRun) return; load(true); loadPautaStats(true); if (cancelState !== "idle") loadCancels(true); if (renovState !== "idle") loadRenov(true); if (sheetState !== "idle") loadSheet(true); if (renewState !== "idle") loadRenewals(true); if (renovMState !== "idle") loadRenovM(true); if (packState !== "idle") loadPack(true); if (cohState !== "idle") loadCoh(true); if (quejasState !== "idle") loadQuejas(true); autoTick(); return; }
+  const um_ = t.closest("[data-upmes]"); if (um_) { upMes = um_.dataset.upmes; render(); return; }
   const cv = t.closest("[data-calview]"); if (cv) { calView = cv.dataset.calview; render(); return; }
   const rs = t.closest("[data-rsort]"); if (rs) { const k = rs.dataset.rsort; riskSort = riskSort.k === k ? { k, dir:riskSort.dir === "asc" ? "desc" : "asc" } : { k, dir:k === "empresa" || k === "p" ? "asc" : "desc" }; render(); return; }
   const rb = t.closest("[data-rbucket]"); if (rb) { riskBucket = rb.dataset.rbucket; render(); return; }
