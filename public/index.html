@@ -3881,18 +3881,26 @@ function renderRoStatus() {
     ${lineChart([{ name:"Pronóstico (cómo se ha movido)", color:"#2383e2", pts:ptsPron, w:2.5 }, { name:"Renovado real acumulado", color:"#4dab9a", pts:ptsReal, w:2.5 }], new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)), 0).getDate(), money, { label:"Pronóstico vs real", hline:ini ? { v:ini.pronostico, color:"#9b9a97", label:"Inicial" } : null })}
     <div class="small muted" style="margin-top:6px">El pronóstico se recalcula con cada seguimiento: si la vacante se pauta, recibe más postulados o el cliente responde, sube su probabilidad de renovar; si cancela o no se cobra, baja. Se guarda una foto al día.${ini && ini.recalculado ? " El inicial del 1 se reconstruyó con las renovaciones esperadas del mes y la probabilidad de cada una, como si nada se hubiera cobrado todavía." : ""}</div></div>`;
   // % de renovación por persona (mes actual hasta hoy y mes anterior completo)
-  const pct = m => {
-    const rows = (sheetRenovMes[m] || []).filter(x => m < ym || x.d <= hoy);
-    const by = {};
-    rows.forEach(x => { const c = roCuenta(x.cliente); const o = (c.acc && ejecCuentaEn(c.acc, x.d)) || (x.d >= "2026-12-04" ? "Aitana" : "Sin asignar"); const k = ["Aitana", "Berny"].includes(o) ? o : o === "Rodrigo" ? "Rodrigo (antes)" : "Sin asignar"; const b = by[k] || (by[k] = { esp:0, ren:0, no:0 }); b.esp++; if (x.estatus === "PAGADO" || roVentaRenov(x.cliente, x.d)) b.ren++; else if (x.estatus === "NO RENUEVA") b.no++; });
-    return by;
-  };
-  const pAct = pct(ym), pAnt = pct(meses[1]);
-  const quien = ["Aitana", "Berny", "Rodrigo (antes)", "Sin asignar"].filter(k => pAct[k] || pAnt[k]);
-  const celda = b => b ? `<b>${Math.round(b.ren / Math.max(1, b.esp) * 100)}%</b> <span class="muted small">· ${b.ren} de ${b.esp}${b.no ? ` · ${b.no} no renuevan` : ""}</span>` : '<span class="muted">—</span>';
-  const tablaPct = `<div class="ro-card"><div class="ro-card-h"><b>% de renovación por persona</b><span class="small muted">renovaron ÷ renovaciones esperadas</span></div>
-    <div class="tablewrap"><table style="min-width:520px"><thead><tr><th><button>Ejecutivo</button></th><th><button>${esc(nom(ym))} (hasta hoy)</button></th><th><button>${esc(nom(meses[1]))}</button></th></tr></thead><tbody>${quien.map(k => `<tr><td>${OWNER_COLOR[k] ? tag(k, OWNER_COLOR[k]) : esc(k)}</td><td>${celda(pAct[k])}</td><td>${celda(pAnt[k])}</td></tr>`).join("")}</tbody></table></div>
-    <div class="small muted" style="margin-top:6px">Cada renovación cuenta para quien tenía la cuenta ese día (antes del 3 de diciembre los clientes de Rodrigo aparecen como “Rodrigo (antes)”).</div></div>`;
+  // competencia del mes: cuentas con renovación en el mes (todo el mes) por ejecutivo; Rodrigo = sus clientes que renovaban antes del 3 dic; sin ejecutivo → Aitana
+  const porEjec = {};
+  (sheetRenovMes[ym] || []).forEach(x => {
+    const c = roCuenta(x.cliente), o0 = c.acc && ejecCuentaEn(c.acc, x.d);
+    const o = o0 === "Berny" || o0 === "Rodrigo" ? o0 : "Aitana";
+    const b = porEjec[o] || (porEjec[o] = {});
+    const k = normEmail(x.cliente), a = b[k] || (b[k] = { ren:false, monto:0, no:false });
+    const venta = roVentaRenov(x.cliente, x.d);
+    if (x.estatus === "PAGADO" || venta) { a.ren = true; a.monto += venta ? venta.monto : x.monto; }
+    else if (x.estatus === "NO RENUEVA" || (ro2500[roKey(x)] && ro2500[roKey(x)].perdido)) a.no = true;
+  });
+  const filasE = ["Berny", "Aitana", "Rodrigo"].map(o => { const cs = Object.values(porEjec[o] || {}); const ren = cs.filter(a => a.ren); return { o, total:cs.length, ren:ren.length, monto:ren.reduce((s, a) => s + a.monto, 0), no:cs.filter(a => !a.ren && a.no).length, tasa:cs.length ? ren.length / cs.length : 0 }; }).filter(f => f.total);
+    const nomE = { Berny:"Bernardo", Aitana:"Aitana", Rodrigo:"Rodrigo" };
+  const tablaPct = `<div class="ro-card"><div class="ro-card-h"><b>Renovaciones de ${esc(nom(ym))} por ejecutivo</b><span class="small muted">todo el mes · tasa = cuentas que renovaron ÷ cuentas que les tocaba renovar</span></div>
+    <div class="tablewrap"><table style="min-width:560px"><thead><tr><th><button>Ejecutivo</button></th><th class="num"><button># cuentas renovadas</button></th><th class="num"><button>$ renovado</button></th><th class="num"><button>Tasa de renovación</button></th></tr></thead><tbody>${filasE.map(f => `<tr>
+      <td>${tag(nomE[f.o], OWNER_COLOR[f.o] || "gray")}${f.o === "Rodrigo" ? '<div class="small muted">clientes que renovaban antes del 3 dic</div>' : ""}</td>
+      <td class="num"><b>${f.ren}</b> <span class="muted small">de ${f.total}</span></td>
+      <td class="num"><b class="good">${money(f.monto)}</b></td>
+      <td class="num"><b>${Math.round(f.tasa * 100)}%</b>${f.no ? `<div class="small muted">${f.no} no renuevan</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
+    <div class="small muted" style="margin-top:6px">Cuentas con renovación en ${esc(nom(ym))} según la pestaña de renovaciones (incluye los cohorts de $2,500) · cada cuenta cuenta una vez · renovó = “PAGADO” en la hoja o su cobro aparece en la pestaña del mes · las cuentas sin ejecutivo cuentan para Aitana · la tasa sube conforme avanzan las renovaciones del mes.</div></div>`;
   return `${pron}${tablaPct}<div class="ro-grid">${charts}</div><div class="foot">Fuente: pestañas mensuales de la hoja Revenue, filas con tipo de pago “Renovación” · el mes en curso va hasta hoy</div>${sheetNote()}`;
 }
 function renderRodrigo(chipsHtml, selCol) {
