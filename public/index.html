@@ -3649,8 +3649,10 @@ async function roBorrarTarea(id) {
 function roOtrosHtml() {
   const ps = pagosOtros().sort((a, b) => !!a.info - !!b.info || a.d.localeCompare(b.d));
   if (!ps.length) return '<span class="ro-sub good">no hay paquetes con montos distintos ✓</span>';
+  // quién lleva la cuenta: su ejecutivo; si no tiene, Aitana
+  const lleva = c => { const o = c.acc && (ejecDeCuenta(c.acc) || (accOwner[c.acc] && ejecValido(accOwner[c.acc].owner) && accOwner[c.acc].owner)); return o || "Aitana"; };
   return `<span class="ro-sub"><span class="small muted">Montos que no son mensuales ($1,160 o menos, o múltiplos de $1,160) ni de $2,500. La fecha que pongas define en qué mes entra al Posible.</span>
-    <table class="ro-otros"><tbody>${ps.map(p => { const c = roCuenta(p.cliente); return `<tr><td><b>${esc(c.empresa || p.cliente)}</b>${c.empresa && c.empresa !== p.cliente ? `<div class="small muted">${esc(p.cliente)}</div>` : ""}</td><td class="small">${money(p.monto)} · ${esc(p.tipo || "")}<div class="muted">pagó el ${esc(fmtShort(p.d))}</div></td>
+    <table class="ro-otros"><tbody>${ps.map(p => { const c = roCuenta(p.cliente), o = lleva(c); return `<tr><td><b>${esc(c.empresa || p.cliente)}</b>${c.empresa && c.empresa !== p.cliente ? `<div class="small muted">${esc(p.cliente)}</div>` : ""}</td><td>${tag(o, OWNER_COLOR[o] || "gray")}</td><td class="small">${money(p.monto)} · ${esc(p.tipo || "")}<div class="muted">pagó el ${esc(fmtShort(p.d))}</div></td>
       <td>${p.info && p.info.noRenueva ? '<span class="tag gray">No renueva</span>' : `<input type="date" class="ro-date" data-renovfecha="${esc(p.key)}" value="${esc((p.info && p.info.fecha) || "")}" ${db ? "" : "disabled"} aria-label="Fecha de renovación">`}</td>
       <td>${p.info ? `<button class="linkbtn small" data-renovreset="${esc(p.key)}">Cambiar</button>` : `<button class="linkbtn small" data-renovno="${esc(p.key)}">No renueva</button>`}</td></tr>`; }).join("")}</tbody></table></span>`;
 }
@@ -4182,24 +4184,25 @@ function renderRoStatus() {
     ${tablaDias}</div>`;
   // % de renovación por persona (mes actual hasta hoy y mes anterior completo)
   // competencia del mes: cuentas con renovación en el mes (todo el mes) por ejecutivo; Rodrigo = sus clientes que renovaban antes del 3 dic; sin ejecutivo → Aitana
-  const porEjec = {};
-  posibleMes(ym).forEach(x => {
-    const c = roCuenta(x.cliente), o0 = c.acc && ejecCuentaEn(c.acc, x.d);
-    const o = o0 === "Berny" || o0 === "Rodrigo" ? o0 : "Aitana";
-    const b = porEjec[o] || (porEjec[o] = {});
-    const k = normEmail(x.cliente), a = b[k] || (b[k] = { ren:false, monto:0, no:false });
-    if (x.estatus === "PAGADO") { a.ren = true; a.monto += x.pagado != null ? x.pagado : x.monto; }
-    else if (x.estatus === "NO RENUEVA" || (ro2500[roKey(x)] && ro2500[roKey(x)].perdido)) a.no = true;
-  });
-  const filasE = ["Berny", "Aitana", "Rodrigo"].map(o => { const cs = Object.values(porEjec[o] || {}); const ren = cs.filter(a => a.ren); return { o, total:cs.length, ren:ren.length, monto:ren.reduce((s, a) => s + a.monto, 0), no:cs.filter(a => !a.ren && a.no).length, tasa:cs.length ? ren.length / cs.length : 0 }; }).filter(f => f.total);
-    const nomE = { Berny:"Bernardo", Aitana:"Aitana", Rodrigo:"Rodrigo" };
-  const tablaPct = `<div class="ro-card"><div class="ro-card-h"><b>Renovaciones de ${esc(nom(ym))} por ejecutivo</b><span class="small muted">todo el mes · tasa = cuentas que renovaron ÷ cuentas que les tocaba renovar</span></div>
-    <div class="tablewrap"><table style="min-width:560px"><thead><tr><th><button>Ejecutivo</button></th><th class="num"><button># cuentas renovadas</button></th><th class="num"><button>$ renovado</button></th><th class="num"><button>Tasa de renovación</button></th></tr></thead><tbody>${filasE.map(f => `<tr>
+  // por ejecutivo: cada renovación posible del mes (igual que "Renovado a hoy"); $ renovado incluye las renovaciones de la hoja que no estaban en el Posible
+  const posE = posibleMes(ym), quienE = em => { const c = roCuenta(em), o0 = c.acc && ejecCuentaEn(c.acc, localToday()); return o0 === "Berny" || o0 === "Rodrigo" ? o0 : "Aitana"; };
+  const quienX = x => { const c = roCuenta(x.cliente), o0 = c.acc && ejecCuentaEn(c.acc, x.d); return o0 === "Berny" || o0 === "Rodrigo" ? o0 : "Aitana"; };
+  const filasE = ["Berny", "Aitana", "Rodrigo"].map(o => {
+    const xs = posE.filter(x => quienX(x) === o), ren = xs.filter(x => x.estatus === "PAGADO");
+    const fuera = (posE.extra || []).filter(v => quienE(v.cliente) === o);
+    return { o, total:xs.length, ren:ren.length, monto:ren.reduce((s, x) => s + (x.pagado != null ? x.pagado : x.monto), 0) + fuera.reduce((s, v) => s + v.monto, 0), nFuera:fuera.length,
+      no:xs.filter(x => x.estatus === "NO RENUEVA").length, tasa:xs.length ? ren.length / xs.length : 0 };
+  }).filter(f => f.total || f.nFuera);
+  const totE = filasE.reduce((a, f) => ({ total:a.total + f.total, ren:a.ren + f.ren, monto:a.monto + f.monto, no:a.no + f.no }), { total:0, ren:0, monto:0, no:0 });
+  const nomE = { Berny:"Bernardo", Aitana:"Aitana", Rodrigo:"Rodrigo" };
+  const tablaPct = `<div class="ro-card"><div class="ro-card-h"><b>Renovaciones de ${esc(nom(ym))} por ejecutivo</b><span class="small muted">todo el mes · tasa = renovaciones ÷ renovaciones posibles</span></div>
+    <div class="tablewrap"><table style="min-width:560px"><thead><tr><th><button>Ejecutivo</button></th><th class="num"><button># renovaciones</button></th><th class="num"><button>$ renovado</button></th><th class="num"><button>Tasa de renovación</button></th></tr></thead><tbody>${filasE.map(f => `<tr>
       <td>${tag(nomE[f.o], OWNER_COLOR[f.o] || "gray")}${f.o === "Rodrigo" ? '<div class="small muted">clientes que renovaban antes del 3 dic</div>' : ""}</td>
       <td class="num"><b>${f.ren}</b> <span class="muted small">de ${f.total}</span></td>
-      <td class="num"><b class="good">${money(f.monto)}</b></td>
-      <td class="num"><b>${Math.round(f.tasa * 100)}%</b>${f.no ? `<div class="small muted">${f.no} no renuevan</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
-    <div class="small muted" style="margin-top:6px">Cuentas con renovación posible en ${esc(nom(ym))} (paquetes mensuales del mes anterior + $2,500 de hace dos meses) · cada cuenta cuenta una vez · renovó = “PAGADO” en la hoja o su cobro aparece en la pestaña del mes · las cuentas sin ejecutivo cuentan para Aitana · la tasa sube conforme avanzan las renovaciones del mes.</div></div>`;
+      <td class="num"><b class="good">${money(f.monto)}</b>${f.nFuera ? `<div class="small muted">incluye ${f.nFuera} fuera del posible</div>` : ""}</td>
+      <td class="num"><b>${Math.round(f.tasa * 100)}%</b>${f.no ? `<div class="small muted">${f.no} no renuevan</div>` : ""}</td></tr>`).join("")}
+      <tr class="daytotal"><td><b>Total</b></td><td class="num"><b>${totE.ren}</b> <span class="muted small">de ${totE.total}</span></td><td class="num"><b class="good">${money(totE.monto)}</b></td><td class="num"><b>${totE.total ? Math.round(totE.ren / totE.total * 100) : 0}%</b>${totE.no ? `<div class="small muted">${totE.no} no renuevan</div>` : ""}</td></tr></tbody></table></div>
+    <div class="small muted" style="margin-top:6px">Mismos números que “Renovado a hoy”: cada renovación posible de ${esc(nom(ym))} (paquetes mensuales del mes anterior + $2,500 de hace dos meses) cuenta para quien tenía la cuenta ese día · renovó = su cobro aparece en la pestaña del mes de la hoja (o Stripe para los de $2,500); los que renovaron vía upsell cuentan en la tasa pero no en $ · $ renovado también suma las renovaciones de la hoja que no estaban en el Posible · las cuentas sin ejecutivo cuentan para Aitana.</div></div>`;
   return `${pron}${tablaPct}<div class="ro-grid">${charts}${roGrafMes()}</div><div class="foot">Fuente: pestañas mensuales de la hoja Revenue, filas con tipo de pago “Renovación” · el mes en curso va hasta hoy</div>${sheetNote()}`;
 }
 function renderRodrigo(chipsHtml, selCol) {
