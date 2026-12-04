@@ -268,6 +268,29 @@ tr.daytoday td{background:var(--hover)}
 .pf-r:last-child{border-bottom:0}
 .pf-r span{color:var(--text-2)}
 @media (max-width:640px){.pf-r{grid-template-columns:1fr;gap:0}}
+.ro-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ro-plus{width:32px;height:32px;border-radius:50%;border:1px solid var(--line-strong);background:var(--bg,#fff);font-size:20px;line-height:1;cursor:pointer;color:inherit}
+.ro-plus:hover{background:var(--hover-strong,rgba(55,53,47,.08))}
+.ro-form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0;padding:12px;border:1px solid var(--line-strong);border-radius:10px}
+.ro-form input,.ro-form select{padding:7px 9px;border:1px solid var(--line-strong);border-radius:6px;font:inherit;background:transparent;color:inherit}
+.ro-box{margin-top:14px;padding:10px 16px;border:1px solid var(--line-strong);border-radius:10px}
+.ro-box summary{cursor:pointer;padding:4px 0}
+.ro-item{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-top:1px solid var(--line)}
+.ro-item input{margin-top:3px;width:16px;height:16px}
+.ro-item.done .ro-txt{text-decoration:line-through;opacity:.55}
+.ro-txt{flex:1}.ro-sub{display:block;margin-top:4px}
+.ro-dot{display:inline-block;width:10px;height:10px;border-radius:50%;vertical-align:middle}
+.ro-dot.green{background:#4dab9a}.ro-dot.yellow{background:#e9b949}.ro-dot.red{background:#e03e3e}.ro-dot.gray{background:#9b9a97}
+.ro-week{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}
+.ro-card{margin-top:16px;padding:14px 16px;border:1px solid var(--line-strong);border-radius:10px;min-width:0}
+.ro-card-h{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.ro-mini{display:flex;flex-direction:column;gap:2px;font-size:13px;margin-bottom:8px}
+.ro-date{padding:4px 6px;border:1px solid var(--line-strong);border-radius:6px;font:inherit;font-size:13px;background:transparent;color:inherit}
+.ro-stack{display:flex;height:26px;border-radius:6px;overflow:hidden;margin-top:4px;background:var(--line)}
+.ro-stack div{display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:600;min-width:2px}
+.ro-leg{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:6px;font-size:12.5px}
+.ro-leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.ro-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:0 16px}
 .nbadge{display:inline-block;min-width:18px;padding:0 6px;margin-left:6px;border-radius:10px;background:#2383e2;color:#fff;font-size:11px;font-weight:600;line-height:18px;text-align:center}
 .plus-btn{height:24px;padding:0 9px;border-radius:6px;border:1px solid #2383e2;background:var(--bg);color:#2383e2;font-size:12.5px;font-weight:600;line-height:22px;cursor:pointer;flex:none;white-space:nowrap}
 .plus-btn:hover{background:rgba(35,131,226,.1)}
@@ -1340,7 +1363,7 @@ async function resumenSlackManana() {
   if (!alguno && slackPostOk === false) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} resumenSlackHecho = ""; }
 }
 // en segundo plano (cada 5 min, mientras alguien tenga el CRM abierto): cargar datos, asignar tareas nuevas (y avisar) y mandar el resumen de la mañana
-setInterval(() => { try { if (!mcp || !db) return; cargarTodo(); if (packState === "ok") todoAssign(todoTasks()); resumenSlackManana(); alertasPorPautar(); cargarSegSnap(); } catch (_) {} }, 5 * 60 * 1000);
+setInterval(() => { try { if (!mcp || !db) return; cargarTodo(); if (packState === "ok") todoAssign(todoTasks()); resumenSlackManana(); alertasPorPautar(); cargarSegSnap(); guardarPronostico(); } catch (_) {} }, 5 * 60 * 1000);
 setTimeout(() => { try { if (mcp && db && packState === "ok") resumenSlackManana(); } catch (_) {} }, 90 * 1000);
 // ---------- Slack #alertas-vambe: alertas de Vambe → To-do de Moy (sección Vambe) ----------
 const VAMBE_CHANNEL = "C0B84JMD22U", VAMBE_DAYS = 14, VAMBE_APP = "https://app.vambeai.com/chat";
@@ -3532,6 +3555,336 @@ function todoAtrasadas() {
   const hoy = localToday();
   return tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => t.d && !t.d.done && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoy)).concat(tareasHuerfanas(tasks)).filter(visibleHoy);
 }
+// ---------- To-do de Rodrigo (Growth Manager): Everyday, $2,500 y Status ----------
+let roTab = "everyday", roWeekOff = 0, roForm = false, roTareas = {}, roDone = {}, pronSnaps = {}, roGuardando = false;
+const RO_DESDE = "2026-12-04"; // desde aquí cuentan las tareas diarias de Rodrigo (no hay atrasadas antes)
+const DIAS_L = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+const fechaLarga = f => { const x = new Date(f + "T12:00:00"); return `${DIAS_L[x.getDay()]} ${x.getDate()} de ${MESES_L[x.getMonth()]}`; };
+const sumaDias = (f, n) => { const x = new Date(f + "T12:00:00"); x.setDate(x.getDate() + n); return ymd(x); };
+const sumaMeses = (f, n) => { const [y, m, d] = f.split("-").map(Number); const ult = new Date(y, m - 1 + n + 1, 0).getDate(); return ymd(new Date(y, m - 1 + n, Math.min(d, ult))); };
+// días hábiles anteriores a hoy (máx. n), desde RO_DESDE
+const habilesAntes = (hoy, n) => { const out = []; let x = hoy; for (let i = 0; i < 20 && out.length < n; i++) { x = sumaDias(x, -1); if (x < RO_DESDE) break; if (esDiaHab(x)) out.push(x); } return out; };
+// tarea fija: actualizar el sheets de renovaciones al día de hace dos días (máx. 48 h de retraso); sábado y domingo se recorren al lunes
+const roRenovTexto = f => `Actualizar el sheets de renovaciones al ${fechaLarga(sumaDias(f, -2))}`;
+// atrasadas del equipo de Rodrigo (Aitana y Berny) con 2 o más días hábiles de atraso
+let _roAtrMemo = { t:0, v:[] };
+function roAtrasadasEquipo() {
+  if (Date.now() - _roAtrMemo.t < 1500) return _roAtrMemo.v;
+  let atr = []; try { atr = todoAtrasadas(); } catch (_) { return []; }
+  const hoy = localToday();
+  const out_ = ["Aitana", "Berny"].map(o => {
+    const mine = atr.map(t => ({ t, o:ownerOf(t), n:t.d ? diasHabilesTipo(t.tipo, creadaDe(t.d), hoy) : 0 })).filter(x => x.o === o && x.n >= 2);
+    return { o, n:mine.length, max:mine.length ? Math.max(...mine.map(x => x.n)) : 0 };
+  }).filter(x => x.n);
+  _roAtrMemo = { t:Date.now(), v:out_ };
+  return out_;
+}
+function roItems() {
+  const hoy = localToday(), items = [];
+  const hecho = (tid, f) => !!roDone[tid + "|" + f];
+  const custom = Object.entries(roTareas).map(([id, t]) => ({ id, ...t }));
+  if (esDiaHab(hoy)) {
+    items.push({ tid:"renov", f:hoy, texto:roRenovTexto(hoy), fija:true });
+    custom.filter(t => t.tipo === "diaria" && String(t.creada || "").slice(0, 10) <= hoy).forEach(t => items.push({ tid:t.id, f:hoy, texto:t.texto, custom:true, diaria:true }));
+    const eq = roAtrasadasEquipo();
+    if (eq.length || hecho("atr", hoy)) items.push({ tid:"atr", f:hoy, texto:"Revisar las tareas atrasadas del equipo", auto:true, eq });
+  }
+  // de una vez: aparecen el día que se programaron (fin de semana → lunes) y siguen hasta marcarse
+  custom.filter(t => t.tipo !== "diaria" && laboral(t.fecha || hoy) <= hoy && (!hecho(t.id, t.fecha) || laboral(t.fecha) === hoy)).forEach(t => items.push({ tid:t.id, f:t.fecha, texto:t.texto, custom:true, atrasada:laboral(t.fecha) < hoy }));
+  // lo de días hábiles anteriores que no se marcó
+  habilesAntes(hoy, 5).forEach(f => {
+    if (!hecho("renov", f)) items.push({ tid:"renov", f, texto:roRenovTexto(f), fija:true, atrasada:true });
+    custom.filter(t => t.tipo === "diaria" && String(t.creada || "").slice(0, 10) <= f).forEach(t => { if (!hecho(t.id, f)) items.push({ tid:t.id, f, texto:t.texto, custom:true, diaria:true, atrasada:true }); });
+  });
+  return items.map(x => ({ ...x, done:hecho(x.tid, x.f) }));
+}
+const roPendientes = () => { try { return roItems().filter(x => !x.done).length; } catch (_) { return 0; } };
+async function roToggle(tid, f, on) {
+  const id = tid + "|" + f;
+  if (on) roDone = { ...roDone, [id]:{ at:hoyMx() } }; else { const n = { ...roDone }; delete n[id]; roDone = n; }
+  render();
+  try { if (on) await db.collection("ro_done").doc(id).set(roDone[id]); else await db.collection("ro_done").doc(id).delete(); } catch (_) { toast("No se guardó"); }
+}
+async function roGuardarTarea() {
+  const txt = (document.getElementById("ro-txt") || {}).value || "", tipo = (document.getElementById("ro-tipo") || {}).value || "unica", fecha = (document.getElementById("ro-fecha") || {}).value || localToday();
+  if (!txt.trim()) { toast("Escribe la tarea"); return; }
+  const id = "t" + Date.now().toString(36);
+  const doc = { texto:txt.trim().slice(0, 300), tipo, creada:hoyMx(), ...(tipo === "diaria" ? {} : { fecha }) };
+  roTareas = { ...roTareas, [id]:doc }; roForm = false; render();
+  try { await db.collection("ro_tareas").doc(id).set(doc); toast("Tarea agregada"); } catch (_) { const n = { ...roTareas }; delete n[id]; roTareas = n; render(); toast("No se guardó"); }
+}
+async function roBorrarTarea(id) {
+  const prev = roTareas[id]; const n = { ...roTareas }; delete n[id]; roTareas = n; render();
+  try { await db.collection("ro_tareas").doc(id).delete(); } catch (_) { roTareas = { ...roTareas, [id]:prev }; render(); toast("No se borró"); }
+}
+function renderRoEveryday() {
+  const hoy = localToday(), items = roItems();
+  const hoyItems = items.filter(x => !x.atrasada), atr = items.filter(x => x.atrasada && !x.done);
+  const fila = x => `<label class="ro-item${x.done ? " done" : ""}">
+      <input type="checkbox" data-rocheck="${esc(x.tid)}|${esc(x.f)}" ${x.done ? "checked" : ""} ${db ? "" : "disabled"}>
+      <span class="ro-txt">${esc(x.texto)}${x.diaria ? ' <span class="tag gray">diaria</span>' : ""}${x.auto ? ' <span class="tag orange">automática</span>' : ""}${x.atrasada ? ` <span class="tag red">del ${esc(fmtShort(x.f))}</span>` : ""}
+        ${x.auto && x.eq && x.eq.length ? `<span class="ro-sub">${x.eq.map(e => `<button class="linkbtn small" data-roatr="${esc(e.o)}">${esc(e.o)}: ${e.n} ${e.n === 1 ? "atrasada" : "atrasadas"} · la más vieja de ${e.max} días →</button>`).join(" · ")}</span>` : ""}
+        ${x.auto && x.eq && !x.eq.length ? '<span class="ro-sub good">el equipo ya está al día ✓</span>' : ""}</span>
+      ${x.custom ? `<button class="linkbtn small muted" data-rodel="${esc(x.tid)}" title="Borrar tarea${x.diaria ? " (deja de repetirse)" : ""}">Borrar</button>` : ""}
+    </label>`;
+  // si la pantalla se repinta mientras se escribe, se conserva lo escrito
+  const v_ = id => { const el = document.getElementById(id); return el ? el.value : null; };
+  const dTxt = v_("ro-txt") || "", dTipo = v_("ro-tipo") || "unica", dFecha = v_("ro-fecha") || hoy;
+  const form = roForm ? `<div class="ro-form">
+      <input id="ro-txt" type="text" placeholder="¿Qué hay que hacer?" maxlength="300" style="flex:1 1 260px" value="${esc(dTxt)}">
+      <select id="ro-tipo" aria-label="Se repite"><option value="unica"${dTipo === "unica" ? " selected" : ""}>Solo una vez</option><option value="diaria"${dTipo === "diaria" ? " selected" : ""}>Diaria (lunes a viernes)</option></select>
+      <input id="ro-fecha" type="date" value="${esc(dFecha)}" aria-label="Fecha">
+      <button class="btn-primary" data-rosave>Agregar</button><button class="linkbtn" data-roadd>Cancelar</button>
+    </div>` : "";
+  const nP = hoyItems.filter(x => !x.done).length;
+  return `${form}
+    <details class="ro-box" open><summary><b>Tareas de hoy</b> <span class="muted">· ${esc(fechaLarga(hoy))} · ${nP ? `${nP} ${nP === 1 ? "pendiente" : "pendientes"}` : hoyItems.length ? "todo listo ✓" : "sin tareas"}</span></summary>
+      ${esDiaHab(hoy) ? "" : `<div class="small muted" style="margin:8px 0">Sábado y domingo no se actualiza: las tareas diarias se recorren al lunes.</div>`}
+      ${hoyItems.map(fila).join("") || '<div class="small muted" style="padding:8px 0">No hay tareas para hoy.</div>'}
+    </details>
+    ${atr.length ? `<details class="ro-box" open><summary><b>Pendientes de días anteriores</b> <span class="zero">· ${atr.length}</span></summary>${atr.map(fila).join("")}</details>` : ""}
+    <div class="foot">“Actualizar el sheets de renovaciones” sale de lunes a viernes con la fecha de hace dos días (máximo 48 h de retraso); el lunes cubre hasta el sábado · “Revisar atrasadas” aparece sola cuando Aitana o Berny tienen tareas con 2 o más días hábiles de atraso · con el botón + agregas tareas de una vez o diarias</div>`;
+}
+// --- $2,500 ---
+// correo de la hoja tal cual, sin espacios ni punto final (p. ej. "…@lpqmexico.com.mx.")
+const normEmail = e => String(e || "").trim().toLowerCase().replace(/[.,;\s]+$/, "");
+let ro2500 = {}, roAsignados = {}, roCuentasDb = {}, roCuentasKey = "", roCuentasState = "idle";
+// el correo de la hoja Revenue es con el que se creó la cuenta en Chambas: se busca directo en la base (cuenta principal, empresa, teléfono y vacantes recientes)
+async function loadRoCuentas() {
+  if (!mcp || !sheetRenovMes) return;
+  const emails = [...new Set(Object.values(sheetRenovMes).flat().map(x => normEmail(x.cliente)).filter(e => /^[^\s'"@]+@[^\s'"@]+$/.test(e)))].sort();
+  const key = emails.join(",");
+  if (!emails.length || key === roCuentasKey) return;
+  roCuentasKey = key; roCuentasState = "loading";
+  const q = `WITH e(email) AS (VALUES ${emails.map(x => `('${x.replace(/'/g, "''")}')`).join(",")}),
+u AS (SELECT DISTINCT ON (e.email) e.email, COALESCE(uu."adminId", uu.id) acc FROM e JOIN "user" uu ON lower(trim(uu.email)) = e.email ORDER BY e.email, uu.deleted_at NULLS FIRST, uu.created_at)
+SELECT u.email, u.acc::text acc, o.lada, o.phone,
+  (SELECT c.name FROM vacancy v JOIN "user" x ON x.id = v."userId" JOIN company c ON c.id = v."companyId" WHERE COALESCE(x."adminId", x.id) = u.acc ORDER BY v.created_at DESC LIMIT 1) empresa,
+  (SELECT json_agg(to_char(v.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD'))::text FROM vacancy v JOIN "user" x ON x.id = v."userId" WHERE COALESCE(x."adminId", x.id) = u.acc AND v.deleted_at IS NULL AND v.created_at > NOW() - interval '75 days') vacs
+FROM u JOIN "user" o ON o.id = u.acc`;
+  try {
+    const res = await mcp.callTool(SERVER, TOOL, { query:q, max_rows:3000 }, { cache:{ staleTime:30 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
+    let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
+    if (!Array.isArray(p)) throw 0;
+    const n = {}; p.forEach(x => { let v = x.vacs; if (typeof v === "string") { try { v = JSON.parse(v); } catch (_) { v = []; } } n[String(x.email).toLowerCase()] = { acc:x.acc, empresa:(x.empresa || "").trim(), wa:waNum(x.lada, x.phone), tel:fmtTel(x.lada, x.phone), vacs:(v || []).filter(Boolean) }; });
+    roCuentasDb = n; roCuentasState = "ok";
+  } catch (_) { roCuentasKey = ""; roCuentasState = "error"; }
+  render();
+}
+const roKey = x => (String(x.cliente).toLowerCase() + "_" + x.d).replace(/[^a-z0-9_-]/g, "").slice(0, 120);
+// cobro de renovación (o paquete menor) del mismo correo cerca de la fecha de renovación
+function roVentaRenov(email, due) {
+  const k = String(email).toLowerCase(), d0 = sumaDias(due, -5), d1 = sumaDias(due, 12);
+  return (sheetVentas3 || []).filter(v => v.cliente.toLowerCase() === k && /renovaci|inicial/i.test(v.tipo) && v.d >= d0 && v.d <= d1).sort((a, b) => b.monto - a.monto)[0] || null;
+}
+function roCuenta(email) {
+  const k = String(email).toLowerCase();
+  const r = raw.find(v => (v.email || "").toLowerCase() === k);
+  const p = packRows.find(z => (z.email || "").toLowerCase() === k);
+  const a = r ? riskByAcc[r.acc] : riskRows.find(z => (z.email || "").toLowerCase() === k);
+  const b = roCuentasDb[normEmail(email)];
+  return { acc:(p && p.acc) || (r && r.acc) || (a && a.acc) || (b && b.acc) || "", empresa:(r && r.empresa) || (p && p.empresa) || (a && a.empresa) || (b && b.empresa) || email, pack:p || null, db:b || null };
+}
+// ¿se intentó cobrar y no pasó? (plan vencido en el sistema o aviso de pago fallido en Slack desde la compra)
+function roFallo(email, pack, compra) {
+  const k = String(email).toLowerCase();
+  if (pack && pack.status === "past_due") return `Cobro fallido${pack.ini ? ` el ${fmtShort(pack.ini)}` : ""}`;
+  const f = (fallidos || []).filter(x => String(x.email || "").toLowerCase() === k && String(x.cuando || "").slice(0, 10) >= compra).map(x => String(x.cuando).slice(0, 10)).sort();
+  return f.length ? `Cobro fallido el ${fmtShort(f[f.length - 1])}${f.length > 1 ? ` (${f.length} intentos)` : ""}` : "";
+}
+const roFechaEf = x => (ro2500[roKey(x)] && ro2500[roKey(x)].fecha) || x.d;
+function roCaso(x) {
+  const hoy = localToday(), info = ro2500[roKey(x)] || {}, d = info.fecha || x.d;
+  const c = roCuenta(x.cliente);
+  let owner = (c.acc && (ejecCuentaEn(c.acc, d <= hoy ? d : hoy) || (accOwner[c.acc] && ejecValido(accOwner[c.acc].owner) && accOwner[c.acc].owner))) || "";
+  // las que no tienen a nadie: con Aitana (desde el 4 dic)
+  const sinNadie = !owner; if (sinNadie) owner = "Aitana";
+  const compra = sumaMeses(x.d, -1);
+  const docs = Object.entries(todoDocs).filter(([, dd]) => c.acc && dd.acc === c.acc && !dd.eliminada && (creadaDe(dd) || "") >= compra);
+  const hechas = docs.filter(([, dd]) => dd.done), ult = hechas.map(([, dd]) => String(dd.doneAt || "")).sort().pop() || "";
+  let venta = roVentaRenov(x.cliente, d);
+  // si en la hoja dice "Pagó $1,160…" en el comentario, es renovación con paquete menor
+  const mNota = String(x.nota || "").match(/pag[oó]\s*\$\s*([\d,\.]+)/i);
+  if (!venta && x.estatus === "PAGADO" && mNota) { const m = num(mNota[1].replace(/,/g, "")); if (m > 0) venta = { monto:m, d, tipo:"Renovación (comentario)" }; }
+  const renovo = x.estatus === "PAGADO" || !!venta, menor = !!(venta && venta.monto < 2500);
+  const perdido = !renovo && (!!info.perdido || x.estatus === "NO RENUEVA");
+  const est = renovo ? (menor ? [`Renovó con paquete menor (${money(venta.monto)})`, "green"] : ["Renovó", "green"]) : perdido ? [info.perdido ? "Perdido" : "No renueva", "gray"] : hechas.length ? ["Contactada · pendiente", "yellow"] : ["Sin contacto", "red"];
+  // vacantes que publicó la cuenta desde la compra de su paquete (vacantes creadas; si no hay dato de la base, publicaciones del plan)
+  const pubs = c.db ? c.db.vacs.filter(p => p >= compra).length : c.acc && pubsAcc[c.acc] ? [...new Set(pubsAcc[c.acc])].filter(p => p >= compra).length : null;
+  const cupo = (c.pack && c.pack.cupo) || 5;
+  const metodo = x.metodo || metodoDe(x.cliente) || ((sheetTotales[String(x.cliente).toLowerCase()] || {}).metodo) || "";
+  return { ...x, ...c, key:roKey(x), d, dHoja:x.d, editada:!!info.fecha && info.fecha !== x.d, owner, sinNadie, compra, total:docs.length, hechas:hechas.length, ult, venta, renovo, menor, perdido, perdidoManual:!!info.perdido, est, pubs, cupo, metodo, fallo:renovo ? "" : roFallo(x.cliente, c.pack, compra), tipos:[...new Set(docs.map(([, dd]) => (dd.snap && dd.snap.grupo) || dd.tipo))] };
+}
+function roCasos2500(ini, fin) {
+  return Object.values(sheetRenovMes || {}).flat().filter(x => x.monto === 2500).map(roCaso).filter(c => c.d >= ini && c.d <= fin)
+    .sort((a, b) => a.d.localeCompare(b.d) || a.empresa.localeCompare(b.empresa));
+}
+// cuentas del CRM sin ejecutivo → se le asignan a Aitana (una sola vez por cuenta)
+function roAsignarSinNadie(casos) {
+  if (!db) return;
+  casos.filter(c => c.sinNadie && c.acc && !roAsignados[c.acc] && !(accOwner[c.acc] && ejecValido(accOwner[c.acc].owner))).forEach(c => {
+    roAsignados[c.acc] = 1; accOwner = { ...accOwner, [c.acc]:{ owner:"Aitana", at:hoyMx(), por:"sin asignar → Aitana ($2,500)" } };
+    db.collection("todo_owner").doc(c.acc).set(accOwner[c.acc]).catch(() => {});
+  });
+}
+async function roGuardar2500(key, cambio) {
+  const prev = ro2500[key]; const doc = { ...(prev || {}), ...cambio, at:hoyMx() };
+  Object.keys(doc).forEach(k => { if (doc[k] == null || doc[k] === false) delete doc[k]; });
+  ro2500 = { ...ro2500, [key]:doc }; render();
+  try { await db.collection("ro_2500").doc(key).set(doc); } catch (_) { ro2500 = { ...ro2500, [key]:prev }; render(); toast("No se guardó"); }
+}
+// gráfica: de lo que debería renovar en $2,500 este mes, qué ya se perdió, qué sigue pendiente y qué renovó ($2,500 o paquete menor)
+function roGrafMes() {
+  const ym = localToday().slice(0, 7), nomM = MESES_L[Number(ym.slice(5)) - 1];
+  const casos = (sheetRenovMes[ym] || []).filter(x => x.monto === 2500).map(roCaso);
+  if (!casos.length) return "";
+  const cat = [
+    ["Renovó $2,500", "#4dab9a", c => c.renovo && !c.menor, c => (c.venta ? c.venta.monto : 2500)],
+    ["Renovó paquete menor", "#9ad0c2", c => c.menor, c => c.venta.monto],
+    ["Pendiente", "#e9b949", c => !c.renovo && !c.perdido, () => 2500],
+    ["Perdido", "#e03e3e", c => c.perdido, () => 2500],
+  ];
+  const tot = casos.length, totM = tot * 2500;
+  const g = cat.map(([l, col, f, m]) => { const xs = casos.filter(f); return { l, col, n:xs.length, m:xs.reduce((s, c) => s + m(c), 0) }; });
+  const bajo = casos.filter(c => c.menor).reduce((s, c) => s + (2500 - c.venta.monto), 0);
+  const gm = [...g.slice(0, 2), { l:"Diferencia por bajar de paquete", col:"#c7c6c3", n:0, m:bajo }, ...g.slice(2)];
+  const barra = (arr, val, total, fmt) => `<div class="ro-stack">${arr.filter(x => val(x) > 0).map(x => `<div style="width:${val(x) / total * 100}%;background:${x.col}" title="${esc(`${x.l}: ${fmt(val(x))} (${Math.round(val(x) / total * 100)}%)`)}">${val(x) / total >= .08 ? `${Math.round(val(x) / total * 100)}%` : ""}</div>`).join("")}</div>`;
+  const leyenda = (arr, val, total, fmt) => `<div class="ro-leg">${arr.filter(x => val(x) > 0 || x.n).map(x => `<span><i style="background:${x.col}"></i>${esc(x.l)} <b>${esc(fmt(val(x)))}</b> <span class="muted">${Math.round(val(x) / total * 100)}%</span></span>`).join("")}</div>`;
+  const nf = v => `${v} ${v === 1 ? "cliente" : "clientes"}`;
+  return `<div class="ro-card"><div class="ro-card-h"><b>Renovaciones de $2,500 de ${esc(nomM)}</b><span class="small muted">${tot} clientes · ${money(totM)} posibles</span></div>
+    <div class="small" style="margin-top:6px">En # de clientes</div>${barra(g, x => x.n, tot, nf)}${leyenda(g, x => x.n, tot, nf)}
+    <div class="small" style="margin-top:12px">En $</div>${barra(gm, x => x.m, totM, money)}${leyenda(gm, x => x.m, totM, money)}
+    <div class="small muted" style="margin-top:6px">Perdido = marcado con el botón “Perdido” o “NO RENUEVA” en la hoja · paquete menor = su renovación en la hoja Revenue fue por menos de $2,500 (la diferencia sale aparte en $)</div></div>`;
+}
+function renderRo2500() {
+  if (sheetState === "idle") loadSheet();
+  loadPubsAcc(); loadRoCuentas();
+  if (sheetState === "loading" && !sheetRenovMes) return skeleton();
+  if (sheetState === "error") return `<div class="state"><b>No se pudo leer la hoja de Revenue</b><button data-sheetretry>Intentar de nuevo</button></div>`;
+  const hoy = localToday(), dow = new Date(hoy + "T12:00:00").getDay();
+  const ini = sumaDias(sumaDias(hoy, -((dow + 1) % 7)), roWeekOff * 7), fin = sumaDias(ini, 6);
+  const casos = roCasos2500(ini, fin);
+  setTimeout(() => roAsignarSinNadie(casos), 0);
+  const cnt = k => casos.filter(c => c.est[1] === k).length;
+  const sem = k => `<span class="ro-dot ${k}"></span>`;
+  const porO = ["Aitana", "Berny"].map(o => { const m = casos.filter(c => c.owner === o); return `<div class="kpi"><div class="kpi-l">${tag(o, OWNER_COLOR[o] || "gray")}</div><div class="kpi-v">${m.length}</div><div class="kpi-s">${m.filter(c => c.hechas).length} contactadas · ${m.filter(c => c.renovo).length} renovaron</div></div>`; }).join("");
+  const filas = casos.map(c => `<tr>
+      <td>${sem(c.est[1])}</td>
+      <td><b>${esc(c.empresa)}</b>${c.empresa !== c.cliente ? `<div class="small muted">${esc(c.cliente)}</div>` : ""}</td>
+      <td style="white-space:nowrap"><input type="date" class="ro-date" data-rofecha="${esc(c.key)}" value="${esc(c.d)}" ${db ? "" : "disabled"} aria-label="Fecha de renovación">${c.editada ? `<div class="small muted">en la hoja: ${esc(fmtShort(c.dHoja))} · <button class="linkbtn small" data-rofechareset="${esc(c.key)}">regresar</button></div>` : ""}</td>
+      <td>${tag(c.owner, OWNER_COLOR[c.owner] || "gray")}${!c.acc && roCuentasState === "ok" ? '<div class="small zero">correo no registrado en Chambas</div>' : ""}</td>
+      <td>${c.metodo ? metodoTag(c.metodo) : '<span class="muted small">—</span>'}${c.fallo ? `<div><span class="tag red">${esc(c.fallo)}</span></div>` : ""}</td>
+      <td class="num">${c.pubs == null ? '<span class="muted">—</span>' : `<b class="${c.pubs ? "" : "zero"}">${c.pubs}/${c.cupo}</b>`}</td>
+      <td><span class="tag ${c.est[1] === "yellow" ? "orange" : c.est[1]}">${esc(c.est[0])}</span></td>
+      <td class="small">${c.total ? `<b>${c.hechas}</b> de ${c.total} hechas${c.ult ? `<div class="muted">último contacto ${esc(fmtShort(c.ult.slice(0, 10)))}</div>` : ""}${c.tipos.length ? `<div class="muted">${esc(c.tipos.slice(0, 3).join(", "))}</div>` : ""}` : '<span class="muted">sin tareas desde que compró</span>'}</td>
+      <td>${c.renovo ? "" : `<button class="plus-btn${c.perdidoManual ? " on" : ""}" data-roperdido="${esc(c.key)}" ${db ? "" : "disabled"} title="${c.perdidoManual ? "Quitar de perdidos" : "Marcar esta renovación como perdida"}">${c.perdidoManual ? "✓ Perdido" : "Perdido"}</button>`}</td>
+    </tr>`).join("");
+  return `${roGrafMes()}
+    <div class="ro-week"><button class="linkbtn" data-roweek="-1">‹ Semana anterior</button><b>Sábado ${esc(fmtShort(ini))} – viernes ${esc(fmtShort(fin))}</b>${roWeekOff ? ` <button class="linkbtn" data-roweek="0">Esta semana</button>` : ' <span class="tag blue">esta semana</span>'}<button class="linkbtn" data-roweek="1">Semana siguiente ›</button></div>
+    <div class="kpis" style="margin-top:12px">${kpiN("Renovaciones $2,500", casos.length)}${porO}${kpiN(`${sem("green")} Renovaron`, cnt("green"))}${kpiN(`${sem("yellow")} Contactadas`, cnt("yellow"))}${kpiN(`${sem("red")} Sin contacto`, cnt("red"))}${kpiN(`${sem("gray")} Perdidas`, cnt("gray"))}</div>
+    ${casos.length ? `<div class="tablewrap" style="margin-top:16px"><table style="min-width:1040px"><thead><tr><th></th><th><button>Cliente</button></th><th><button>Renueva</button></th><th><button>Asignado</button></th><th><button>Método de pago</button></th><th class="num"><button>Vacantes publicadas</button></th><th><button>Estado</button></th><th><button>Tareas desde que compró</button></th><th></th></tr></thead><tbody>${filas}</tbody></table></div>` : `<div class="state"><b>No hay renovaciones de $2,500 esta semana</b></div>`}
+    <div class="foot">Renovaciones de $2,500 de la hoja Revenue (pestañas de renovaciones) de sábado a viernes · la fecha de renovación se puede cambiar (queda guardada para todos; “regresar” vuelve a la de la hoja) · vacantes publicadas = vacantes que publicó la cuenta desde la compra de su paquete ÷ las que incluye · cobro fallido = el sistema marca el plan como vencido o llegó aviso de pago fallido desde la compra · las cuentas sin ejecutivo pasan a Aitana · verde = renovó · amarillo = ya se hizo al menos una tarea con la cuenta y sigue pendiente · rojo = ninguna tarea hecha desde que compró · gris = perdida o no renueva</div>${sheetNote()}`;
+}
+const kpiN = (l, v) => `<div class="kpi"><div class="kpi-l">${l}</div><div class="kpi-v">${v}</div></div>`;
+// --- Status ---
+function lineChart(series, maxX, fmt, opts = {}) {
+  const W = 640, H = 200, P = { l:64, r:16, t:12, b:26 };
+  const all = series.flatMap(s => s.pts.map(p => p[1])).concat(opts.hline ? [opts.hline.v] : []);
+  const maxY = Math.max(1, ...all) * 1.08;
+  const x = d => P.l + (d - 1) / Math.max(1, maxX - 1) * (W - P.l - P.r), y = v => H - P.b - v / maxY * (H - P.t - P.b);
+  const ticks = [0, .25, .5, .75, 1].map(f => maxY * f);
+  const grid = ticks.map(v => `<line x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${P.l - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--text-3)">${esc(fmt(v))}</text>`).join("");
+  const xt = [1, 5, 10, 15, 20, 25, maxX].filter((d, i, a) => d <= maxX && a.indexOf(d) === i).map(d => `<text x="${x(d)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--text-3)">${d}</text>`).join("");
+  const lines = series.map(s => s.pts.length ? `<polyline fill="none" stroke="${s.color}" stroke-width="${s.w || 2}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ""} points="${s.pts.map(p => `${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join(" ")}"/><circle cx="${x(s.pts[s.pts.length - 1][0])}" cy="${y(s.pts[s.pts.length - 1][1])}" r="3.5" fill="${s.color}"/>` : "").join("");
+  const hl = opts.hline ? `<line x1="${P.l}" x2="${W - P.r}" y1="${y(opts.hline.v)}" y2="${y(opts.hline.v)}" stroke="${opts.hline.color}" stroke-dasharray="4 4"/><text x="${W - P.r}" y="${y(opts.hline.v) - 5}" text-anchor="end" font-size="11" fill="${opts.hline.color}">${esc(opts.hline.label)}</text>` : "";
+  const leg = series.concat(opts.hline ? [{ name:opts.hline.label, color:opts.hline.color, dash:"4 4" }] : []).map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W}px;height:auto;display:block" role="img" aria-label="${esc(opts.label || "Gráfica")}">${grid}${xt}${hl}${lines}</svg><div class="wlegend">${leg}</div>`;
+}
+const ymOf = (Y, M) => `${Y}-${String(M).padStart(2, "0")}`;
+const mesAtras = (ym, n) => { const [y, m] = ym.split("-").map(Number); const d = new Date(y, m - 1 - n, 1); return ymOf(d.getFullYear(), d.getMonth() + 1); };
+function pronosticoMes(inicial = false) {
+  const m0 = localToday().slice(0, 7) + "-01"; const [Y, M] = m0.split("-").map(Number);
+  const pManual = (x, e) => (/^(Transferencia|Oxxo)$/.test(x.metodo || "") && !["renovado", "cancelada", "cerrada"].includes(e)) ? 0.05 : renovProb(x, e);
+  const rows = sheetToRenov(m0, ymd(new Date(Y, M, 1))).map(x => { let e = renovEstado(x); if (inicial && ["renovado", "cancelada", "cerrada", "no_renovo"].includes(e)) e = "pendiente"; return { ...x, _e:e, _p:pManual(x, e) }; });
+  return renovSum(rows);
+}
+async function guardarPronostico() {
+  if (!db || roGuardando || sheetState !== "ok" || loadState !== "ok" || !raw.length) return;
+  roGuardando = true;
+  try {
+    const hoy = localToday(), dia1 = hoy.slice(0, 7) + "-01";
+    if (!pronSnaps[dia1]) { const s = pronosticoMes(hoy !== dia1); const doc = { pronostico:Math.round(s.pronostico), renovado:Math.round(hoy === dia1 ? s.renovado : 0), esperado:Math.round(s.esperado), at:hoyMx(), ...(hoy !== dia1 ? { recalculado:true } : {}) }; pronSnaps = { ...pronSnaps, [dia1]:doc }; await db.collection("pronostico").doc(dia1).set(doc); }
+    const s = pronosticoMes(), prev = pronSnaps[hoy];
+    const doc = { pronostico:Math.round(s.pronostico), renovado:Math.round(s.renovado), esperado:Math.round(s.esperado), at:hoyMx() };
+    if (hoy !== dia1 || !prev || prev.recalculado) {
+      if (!prev || Math.abs(prev.pronostico - doc.pronostico) >= 1 || Math.abs(prev.renovado - doc.renovado) >= 1) { pronSnaps = { ...pronSnaps, [hoy]:doc }; await db.collection("pronostico").doc(hoy).set(doc); }
+    }
+  } catch (_) {}
+  roGuardando = false;
+}
+function renderRoStatus() {
+  if (sheetState === "idle") loadSheet();
+  if (sheetState === "loading" && !sheetVentas3.length) return skeleton();
+  if (sheetState === "error") return `<div class="state"><b>No se pudo leer la hoja de Revenue</b><button data-sheetretry>Intentar de nuevo</button></div>`;
+  setTimeout(guardarPronostico, 0); loadRoCuentas();
+  const hoy = localToday(), ym = hoy.slice(0, 7), dHoy = Number(hoy.slice(8));
+  const meses = [0, 1, 2].map(n => mesAtras(ym, n));
+  const COL = ["#2383e2", "#d9730d", "#9b9a97"];
+  const nom = m => MESES_L[Number(m.slice(5)) - 1];
+  const ren = m => (sheetVentas3 || []).filter(v => v.d.slice(0, 7) === m && /renovaci/i.test(v.tipo));
+  const serie = (m, i, f) => {
+    const rows = ren(m), [y, mm] = m.split("-").map(Number), last = i === 0 ? dHoy : new Date(y, mm, 0).getDate();
+    const pts = []; for (let d = 1; d <= last; d++) pts.push([d, f(rows.filter(v => Number(v.d.slice(8)) <= d))]);
+    return { name:nom(m), color:COL[i], w:i === 0 ? 2.5 : 1.5, pts };
+  };
+  const met = [
+    ["Renovaciones en $", rs => rs.reduce((s, v) => s + v.monto, 0), money],
+    ["Renovaciones en # de vacantes", rs => rs.reduce((s, v) => s + (v.vacantes || 0), 0), v => Math.round(v).toLocaleString("es-MX")],
+    ["Renovaciones en # de clientes", rs => new Set(rs.map(v => v.cliente.toLowerCase())).size, v => Math.round(v).toLocaleString("es-MX")],
+  ];
+  const charts = met.map(([t, f, fmt]) => {
+    const ss = meses.map((m, i) => serie(m, i, f));
+    const alDia = meses.map((m, i) => { const p = ss[i].pts.find(q => q[0] === Math.min(dHoy, ss[i].pts.length)) || [0, 0]; return { m, v:p[1], tot:ss[i].pts.length ? ss[i].pts[ss[i].pts.length - 1][1] : 0 }; });
+    const dif = alDia[1].v ? Math.round((alDia[0].v - alDia[1].v) / alDia[1].v * 100) : null;
+    return `<div class="ro-card"><div class="ro-card-h"><b>${esc(t)}</b><span class="small muted">acumulado por día del mes</span></div>
+      <div class="ro-mini">${alDia.map((a, i) => `<div><span class="ro-dot" style="background:${COL[i]}"></span> ${esc(nom(a.m))}: <b>${esc(fmt(a.v))}</b> al día ${dHoy}${i ? ` <span class="muted">· cerró en ${esc(fmt(a.tot))}</span>` : ""}</div>`).join("")}${dif == null ? "" : `<div class="${dif >= 0 ? "good" : "zero"}">${dif >= 0 ? "▲" : "▼"} ${Math.abs(dif)}% vs ${esc(nom(meses[1]))} al mismo día</div>`}</div>
+      ${lineChart(ss, 31, fmt, { label:t })}</div>`;
+  }).join("");
+  // pronóstico del mes
+  const ini = pronSnaps[ym + "-01"], act = pronosticoMes();
+  const dias = Object.keys(pronSnaps).filter(k => k.startsWith(ym)).sort();
+  const real = ren(ym).concat((sheetVentas3 || []).filter(v => v.d.slice(0, 7) === ym && /upsell/i.test(v.tipo)));
+  const ptsReal = []; for (let d = 1; d <= dHoy; d++) ptsReal.push([d, real.filter(v => Number(v.d.slice(8)) <= d).reduce((s, v) => s + v.monto, 0)]);
+  const ptsPron = dias.map(k => [Number(k.slice(8)), pronSnaps[k].pronostico]);
+  if (!pronSnaps[hoy]) ptsPron.push([dHoy, Math.round(act.pronostico)]);
+  const cambio = ini ? Math.round(act.pronostico - ini.pronostico) : null;
+  const pron = `<div class="ro-card"><div class="ro-card-h"><b>Pronóstico de renovaciones de ${esc(nom(ym))}</b><span class="small muted">depende de las vacantes publicadas en ${esc(nom(meses[1]))}</span></div>
+    <div class="kpis" style="margin:10px 0">${kpi("Pronóstico inicial", ini ? money(ini.pronostico) : "—", ini ? `1 de ${esc(nom(ym))}${ini.recalculado ? " · recalculado" : ""}` : "se guarda al abrir esta vista")}${kpi("Pronóstico hoy", money(act.pronostico), cambio == null ? "" : `${cambio >= 0 ? "▲" : "▼"} ${money(Math.abs(cambio))} vs el inicial`, cambio != null && cambio < 0 ? "lost" : "")}${kpi("Renovado a hoy", money(act.renovado), `${act.nRen} renovaciones`, "good")}${kpi("Esperado", money(act.esperado), `${act.n} renovaciones posibles`)}</div>
+    ${lineChart([{ name:"Pronóstico (cómo se ha movido)", color:"#2383e2", pts:ptsPron, w:2.5 }, { name:"Renovado real acumulado", color:"#4dab9a", pts:ptsReal, w:2.5 }], new Date(Number(ym.slice(0, 4)), Number(ym.slice(5)), 0).getDate(), money, { label:"Pronóstico vs real", hline:ini ? { v:ini.pronostico, color:"#9b9a97", label:"Inicial" } : null })}
+    <div class="small muted" style="margin-top:6px">El pronóstico se recalcula con cada seguimiento: si la vacante se pauta, recibe más postulados o el cliente responde, sube su probabilidad de renovar; si cancela o no se cobra, baja. Se guarda una foto al día.${ini && ini.recalculado ? " El inicial del 1 se reconstruyó con las renovaciones esperadas del mes y la probabilidad de cada una, como si nada se hubiera cobrado todavía." : ""}</div></div>`;
+  // % de renovación por persona (mes actual hasta hoy y mes anterior completo)
+  const pct = m => {
+    const rows = (sheetRenovMes[m] || []).filter(x => m < ym || x.d <= hoy);
+    const by = {};
+    rows.forEach(x => { const c = roCuenta(x.cliente); const o = (c.acc && ejecCuentaEn(c.acc, x.d)) || (x.d >= "2026-12-04" ? "Aitana" : "Sin asignar"); const k = ["Aitana", "Berny"].includes(o) ? o : o === "Rodrigo" ? "Rodrigo (antes)" : "Sin asignar"; const b = by[k] || (by[k] = { esp:0, ren:0, no:0 }); b.esp++; if (x.estatus === "PAGADO" || roVentaRenov(x.cliente, x.d)) b.ren++; else if (x.estatus === "NO RENUEVA") b.no++; });
+    return by;
+  };
+  const pAct = pct(ym), pAnt = pct(meses[1]);
+  const quien = ["Aitana", "Berny", "Rodrigo (antes)", "Sin asignar"].filter(k => pAct[k] || pAnt[k]);
+  const celda = b => b ? `<b>${Math.round(b.ren / Math.max(1, b.esp) * 100)}%</b> <span class="muted small">· ${b.ren} de ${b.esp}${b.no ? ` · ${b.no} no renuevan` : ""}</span>` : '<span class="muted">—</span>';
+  const tablaPct = `<div class="ro-card"><div class="ro-card-h"><b>% de renovación por persona</b><span class="small muted">renovaron ÷ renovaciones esperadas</span></div>
+    <div class="tablewrap"><table style="min-width:520px"><thead><tr><th><button>Ejecutivo</button></th><th><button>${esc(nom(ym))} (hasta hoy)</button></th><th><button>${esc(nom(meses[1]))}</button></th></tr></thead><tbody>${quien.map(k => `<tr><td>${OWNER_COLOR[k] ? tag(k, OWNER_COLOR[k]) : esc(k)}</td><td>${celda(pAct[k])}</td><td>${celda(pAnt[k])}</td></tr>`).join("")}</tbody></table></div>
+    <div class="small muted" style="margin-top:6px">Cada renovación cuenta para quien tenía la cuenta ese día (antes del 3 de diciembre los clientes de Rodrigo aparecen como “Rodrigo (antes)”).</div></div>`;
+  return `${pron}${tablaPct}<div class="ro-grid">${charts}</div><div class="foot">Fuente: pestañas mensuales de la hoja Revenue, filas con tipo de pago “Renovación” · el mes en curso va hasta hoy</div>${sheetNote()}`;
+}
+function renderRodrigo(chipsHtml, selCol) {
+  const nP = roPendientes();
+  const tabs = [["everyday", "Everyday", nP], ["2500", "$2,500", null], ["status", "Status", null]].map(([k, l, n]) => `<button aria-pressed="${roTab === k}" data-rotab="${k}">${l}${n != null ? `<span class="n ${n ? "zero" : ""}">${n}</span>` : ""}</button>`).join("");
+  const body = roTab === "2500" ? renderRo2500() : roTab === "status" ? renderRoStatus() : renderRoEveryday();
+  return `<div class="rchips" style="margin-top:14px">${chipsHtml}</div>
+    <div class="ro-head"><div class="seg2 todo-gtabs todo-macro sel-${selCol}">${tabs}</div>${roTab === "everyday" ? `<button class="ro-plus" data-roadd title="Agregar tarea" aria-label="Agregar tarea" ${db ? "" : "disabled"}>+</button>` : ""}</div>
+    ${body}`;
+}
 function renderTodo(mode = "hoy") {
   if ((packState === "loading" || packState === "idle") && !packRows.length) return skeleton();
   if (packState === "error" && !packRows.length) return `<div class="state"><b>No se pudieron cargar los datos para las tareas</b><button data-packretry>Intentar de nuevo</button></div>`;
@@ -3550,7 +3903,7 @@ function renderTodo(mode = "hoy") {
   const show = todoFilter === "done" ? done.filter(soloMoy) : open.filter(t => (todoFilter === "all" || t.owner === todoFilter) && soloMoy(t));
   const cntO = o => open.filter(t => t.owner === o && (t.tipo !== "vambe" || o === "Moy")).length;
   if (mode === "atr" && todoFilter === "done") todoFilter = "all";
-  const chips = [["all", mode === "atr" ? "Atrasadas" : "Pendientes", open.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])]
+  const chips = [["all", mode === "atr" ? "Atrasadas" : "Pendientes", open.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, o === "Rodrigo" && mode !== "atr" ? roPendientes() : cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])]
     .map(([id, l, n]) => `<button class="rchip${todoFilter === id ? " on" : ""}" data-todof="${esc(id)}">${OWNER_COLOR[id] ? `<span class="dot ${OWNER_COLOR[id]}"></span>` : ""}${l} <b>${n}</b></button>`).join("");
   // al elegir a una persona, solo se ven las pestañas donde tiene tareas
   const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter) || todoFilter === "done"; // en Hechas y por persona solo se ven las categorías con tareas
@@ -3587,7 +3940,7 @@ function renderTodo(mode = "hoy") {
   const item = t => {
     const a = t.a, d = t.d, isDone = d && d.done;
     return `<div class="todo-item${isDone ? " done" : ""}">
-      ${(() => { const cid = segConvId(t); return cid ? (segK[cid] ? `<button class="plus-btn on" data-segplus="${esc(t.key)}" title="Ver en Notificaciones">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="${esc(t.key)}" title="Dar seguimiento a esta conversación en Notificaciones">+ Seguir</button>`) : ""; })()}
+      ${(() => { const cid = segConvId(t); return cid ? (segK[cid] ? `<button class="plus-btn on" data-segplus="${esc(t.key)}" title="Ver en la pestaña Seguimiento">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="${esc(t.key)}" title="Dar seguimiento a esta conversación en la pestaña Seguimiento">+ Seguir</button>`) : ""; })()}
       ${t.tipo === "pdec" || t.tipo === "rec" ? "" : `<label class="todo-check"><input type="checkbox" data-todochk="${esc(t.key)}" ${isDone ? "checked" : ""} ${d && db ? "" : "disabled"} aria-label="Marcar como hecha"></label>`}
       <span class="tl-btns">${t.tipo === "vambe" ? `<a class="vb-btn" href="${esc(t.vambe || VAMBE_APP)}" target="_blank" rel="noopener" title="${t.vambe ? "Abrir el chat en Vambe" : "Abrir Vambe (la alerta no trae liga directa al chat)"}">${VB_ICON}</a>` : ""}${a.wa ? `<a class="wa-btn" href="https://wa.me/${esc(a.wa)}${t.msg ? "?text=" + encodeURIComponent(t.msg(t.owner || "tu ejecutivo")) : ""}" target="_blank" rel="noopener" title="${t.msg ? "Abrir WhatsApp con el mensaje escrito" : "Escribirle por WhatsApp"}">${WA_ICON}</a>` : ""}${kapsoBtn(a.wa)}</span>
       <div class="todo-body">
@@ -3609,6 +3962,7 @@ function renderTodo(mode = "hoy") {
   const html = Object.entries(groups).map(([g, tipos]) => `<div class="todo-group">${Object.entries(tipos).map(([tp, arr]) => `<div class="todo-type"><div class="todo-type-h"><b>${esc(TODO_TIPOS[tp].titulo)}</b> <span class="muted">· ${arr.length}</span></div><div class="todo-instr">${esc(TODO_TIPOS[tp].instr)}${(tp === "ticket" || tp === "fac_slack") && slkTkState === "error" ? `<div class="small zero" style="margin-top:4px">No se pudo leer Slack #tickets-soporte: ${esc(slkTkErr)}</div>` : ""}</div>${arr.map(item).join("")}</div>`).join("")}</div>`).join("");
   const resumenAtr = mode === "atr" ? `<div class="atr-sum">${TODO_FILTRO_PERSONAS.map(o => { const mine = open.filter(t => t.owner === o); if (!mine.length) return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <span class="good">al día ✓</span></div>`; const n = Math.max(0, ...mine.map(t => t.d ? diasHabilesTipo(t.tipo, creadaDe(t.d), hoyD) : 0)); return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <b class="${mine.length >= 10 ? "zero" : "low"}">${mine.length}</b> ${mine.length === 1 ? "atrasada" : "atrasadas"} <span class="muted small">· la más vieja de hace ${n} ${n === 1 ? "día" : "días"}</span></div>`; }).join("")}</div>` : "";
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
+  if (todoFilter === "Rodrigo" && mode !== "atr") return renderRodrigo(chips, selCol);
   return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>
     <div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>
     ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
@@ -3822,7 +4176,7 @@ function renderTickets() {
     <td>${t.mot.length ? t.mot.map(m => `<span class="tk-tag" style="border-color:${motLbl[m][1]};color:${motLbl[m][1]}">${esc(motLbl[m][0])}</span>`).join(" ") : '<span class="muted small">sin clasificar</span>'}</td>
     <td>${t.c ? (t.c.resuelto ? tag(t.c.equipo ? "Resuelto · equipo" : "Resuelto · bot", "green") : tag(t.fromThem ? "Pendiente · le toca al equipo" : "Pendiente", t.fromThem ? "red" : "yellow")) : tag(t.status === "ended" ? "Cerrado" : "Abierto", "gray")}</td>
     <td class="small" style="max-width:320px">${esc((t.c && t.c.resumen) || t.ultimo.slice(0, 140))}</td>
-    <td class="small muted" style="white-space:nowrap">${esc(fmtShort(mxDate(t.creado)))}<div>${t.n} mensajes</div><div style="margin-top:4px">${segK[t.id] ? `<button class="plus-btn on" data-segplus="tk:${esc(t.id)}">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="tk:${esc(t.id)}" title="Dar seguimiento en Notificaciones">+ Seguir</button>`}</div></td>
+    <td class="small muted" style="white-space:nowrap">${esc(fmtShort(mxDate(t.creado)))}<div>${t.n} mensajes</div><div style="margin-top:4px">${segK[t.id] ? `<button class="plus-btn on" data-segplus="tk:${esc(t.id)}">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="tk:${esc(t.id)}" title="Dar seguimiento en la pestaña Seguimiento">+ Seguir</button>`}</div></td>
   </tr>`).join("");
   const sinCls = rows.filter(t => !t.c).length;
   const note = tkClasificando ? `<div class="note">Clasificando tickets con Claude… ${tkClasificando.done} de ${tkClasificando.total}</div>`
@@ -3870,7 +4224,37 @@ function diaHoja(a) {
   if (m) { const dd = Number(m[1]); return dd >= 1 && dd <= 31 ? dd : null; }
   return null;
 }
-let sheetVentas = [];
+let sheetVentas = [], sheetVentas3 = [], sheetRenovMes = null;
+// pestaña "Renovaciones - <Mes>" de cualquier mes: la fecha es la del último pago; la renovación cae ese día del mes de la pestaña
+function parseRenovTab(wb, XLSX, Y, M) {
+  const norm = s => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+  const mes = norm(MES_HOJA[M - 1]), con = norm("Renovaciones" + MES_HOJA[M - 1] + Y), sin = norm("Renovaciones" + MES_HOJA[M - 1]);
+  const name = wb.SheetNames.find(n => norm(n) === con) || wb.SheetNames.find(n => norm(n) === sin) || wb.SheetNames.find(n => norm(n).startsWith(sin) && !/\d{4}$/.test(norm(n)));
+  if (!name || !mes) return [];
+  const grid = XLSX.utils.sheet_to_json(wb.Sheets[name], { header:1, raw:true, defval:null });
+  const head = (grid[0] || []).map(h => norm(h || ""));
+  const col = k => head.findIndex(h => h.startsWith(k));
+  const cF = col("fecha") >= 0 ? col("fecha") : 0, cC = col("cliente"), cM = col("monto"), cE = col("estatus"), cMet = col("metodo"), cCom = col("comentario");
+  const ultimo = new Date(Y, M, 0).getDate(), out = [];
+  // secciones: lista del mes, "Pendientes Mes Pasado" (se omite) y cohorts de "5 créditos" (planes de $2,500, la fecha es la de compra)
+  let sec = "mes";
+  for (let i = 1; i < grid.length; i++) {
+    const r = grid[i]; if (!r) continue;
+    const a = r[cF], cli = r[cC];
+    if (a && typeof a === "string" && /pendientes mes pasado/i.test(a)) { sec = "pendientes"; continue; }
+    if ((a && typeof a === "string" && /cr[eé]ditos|cohort/i.test(a)) || (cli && /^cohort/i.test(String(cli)))) { sec = "cohort"; continue; }
+    if (sec === "pendientes") continue;
+    if (!cli || !a || !/@/.test(String(cli))) continue;
+    let dia = null;
+    // la hoja está en formato EE. UU.: si la fecha quedó como fecha (no texto), el día real es el "mes" guardado
+    if (typeof a === "number" && a > 20000) { const dt = new Date(Math.round((a - 25569) * 864e5)); dia = dt.getUTCMonth() + 1; }
+    else dia = diaHoja(a);
+    if (!dia || dia > 31) continue;
+    out.push({ fila:i + 1, tab:name, d:`${Y}-${String(M).padStart(2, "0")}-${String(Math.min(dia, ultimo)).padStart(2, "0")}`, cliente:String(cli).trim(), monto:num(r[cM]), metodo:cMet >= 0 ? normMetodo(r[cMet]) : "", estatus:String(r[cE] || "").toUpperCase().trim(), sec,
+      nota:[cCom >= 0 ? r[cCom] : null, r[cE + 2]].filter(v => v != null && String(v).trim()).map(String).join(" · ") });
+  }
+  return out;
+}
 function parseVentas(wb, XLSX, Y, M) {
   const norm = s => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
   const name = wb.SheetNames.find(n => norm(n) === norm(MES_HOJA[M - 1] + " " + Y));
@@ -3879,13 +4263,13 @@ function parseVentas(wb, XLSX, Y, M) {
   const head = (grid[0] || []).map(h => norm(h || ""));
   const col = k => head.findIndex(h => h.startsWith(k));
   const cF = col("fecha") >= 0 ? col("fecha") : 0, cC = col("cliente"), cM = col("monto"), cT = col("tipo"), cMe = col("metodo");
-  const cFE = col("facturaemitida"), cID = col("iddefactura") >= 0 ? col("iddefactura") : col("idfactura");
+  const cV = col("devacantes"), cFE = col("facturaemitida"), cID = col("iddefactura") >= 0 ? col("iddefactura") : col("idfactura");
   const out = [];
   for (let i = 1; i < grid.length; i++) {
     const r = grid[i]; if (!r || !r[cC]) continue;
     const d = fechaHoja(r[cF], Y, M);
     if (!d || d.slice(0, 7) !== `${Y}-${String(M).padStart(2, "0")}`) continue;
-    out.push({ d, cliente:String(r[cC]).trim(), monto:num(r[cM]), tipo:String(r[cT] || "").trim(), metodo:cMe >= 0 ? normMetodo(r[cMe]) : "",
+    out.push({ d, cliente:String(r[cC]).trim(), monto:num(r[cM]), vacantes:cV >= 0 ? num(r[cV]) : 0, tipo:String(r[cT] || "").trim(), metodo:cMe >= 0 ? normMetodo(r[cMe]) : "",
       facEstado:cFE >= 0 ? String(r[cFE] || "").trim() : "", facId:cID >= 0 && r[cID] != null ? String(r[cID]).trim() : "", tab:name, fila:i + 1 });
   }
   return out;
@@ -3938,6 +4322,9 @@ async function loadSheet(fresh = false) {
     } catch (_) {}
     const Mp = M === 1 ? 12 : M - 1, Yp = M === 1 ? Y - 1 : Y;
     try { sheetVentas = [...parseVentas(wb, XLSX, Y, M), ...parseVentas(wb, XLSX, Yp, Mp)]; } catch (_) { sheetVentas = []; }
+    // para el To-do de Rodrigo: 3 meses de cobros (Status) y renovaciones de este mes y el anterior ($2,500 y % por persona)
+    try { const Mpp = Mp === 1 ? 12 : Mp - 1, Ypp = Mp === 1 ? Yp - 1 : Yp; sheetVentas3 = [...sheetVentas, ...parseVentas(wb, XLSX, Ypp, Mpp)]; } catch (_) { sheetVentas3 = sheetVentas.slice(); }
+    try { sheetRenovMes = { [ymOf(Yp, Mp)]:parseRenovTab(wb, XLSX, Yp, Mp), [ymOf(Y, M)]:parseRenovTab(wb, XLSX, Y, M) }; } catch (_) { sheetRenovMes = {}; }
     setTimeout(() => facturasDesdeHoja(), 0);
   } catch (e) { sheetState = "error"; sheetErr = (e && (e.code || e.message)) || "error"; }
   render();
@@ -4392,7 +4779,7 @@ async function seguirTicket(key) {
     motivo:(c.motivos || []).join(","), resumenTicket:c.resumen || "", resumen:"", hasta:"", visto:hoyMx(),
     macro:tk ? macroDe(tk.grupo) : "Atención a cliente", grupo:tk ? tk.grupo : "Soporte", tipo:tk ? tk.tipo : "ticket", tipoT:tk ? ((TODO_TIPOS[tk.tipo] || {}).titulo || "") : TODO_TIPOS.ticket.titulo };
   segK = { ...segK, [id]:doc }; render();
-  try { await db.collection("seg_kapso").doc(id).set(doc); toast("En seguimiento: lo ves en Notificaciones"); } catch (_) { const n = { ...segK }; delete n[id]; segK = n; render(); toast("No se guardó"); return; }
+  try { await db.collection("seg_kapso").doc(id).set(doc); toast("En seguimiento: lo ves en la pestaña Seguimiento"); } catch (_) { const n = { ...segK }; delete n[id]; segK = n; render(); toast("No se guardó"); return; }
   analizarSeg(id, true);
 }
 async function guardarSeg(id, patch) {
@@ -4682,7 +5069,7 @@ function renderInner() {
   if (section === "cal") $("seg").innerHTML = [["todas", "Todas"], ["resumen", "Resumen"], ["mes", "Proyección del mes"], ["pack", "$2,500"], ["riesgo", "Riesgo"]].map(([id, l]) => `<button aria-pressed="${calView === id}" data-calview="${id}">${l}${id === "riesgo" && riskRows.length ? `<span class="n">${riskRows.length}</span>` : ""}</button>`).join("");
   $("note").innerHTML = (loadState === "error" && raw.length ? `<div class="note">No se pudo actualizar desde Chambas. Estás viendo los últimos datos cargados.</div>` : "") + (dbNote ? `<div class="note">${esc(dbNote)}</div>` : "") + (raw.length && kapsoNote() ? `<div class="note">${esc(kapsoNote())}</div>` : "");
   const nNotif = segKAbiertos().length;
-  $("sect").innerHTML = [["seg", "Seguimiento"], ["cal", "Renovaciones"], ["pauta", "Pauta"], ["fact", "Facturas"], ["sop", "Soporte"], ["ins", "Insights"], ["todo", "To-do"], ["notif", "Notificaciones"]].map(([id, l]) => `<button role="tab" aria-selected="${section === id}" data-section="${id}">${l}${id === "notif" && nNotif ? `<span class="nbadge">${nNotif}</span>` : ""}</button>`).join("");
+  $("sect").innerHTML = [["seg", "Seguimiento"], ["cal", "Renovaciones"], ["pauta", "Pauta"], ["fact", "Facturas"], ["sop", "Soporte"], ["ins", "Insights"], ["todo", "To-do"], ["notif", "Seguimiento"]].map(([id, l]) => `<button role="tab" aria-selected="${section === id}" data-section="${id}">${l}${id === "notif" && nNotif ? `<span class="nbadge">${nNotif}</span>` : ""}</button>`).join("");
   if (section === "notif") { const nA = nNotif, nR = Object.keys(segK).length - nA; $("seg").innerHTML = [["abiertos", "Sin resolver", nA], ["resueltos", "Resueltos", nR]].map(([k, l, n]) => `<button aria-pressed="${notifFiltro === k}" data-notiff="${k}">${l}<span class="n">${n}</span></button>`).join(""); $("content").innerHTML = renderNotif(); return; }
   segKVistoMarcado = false;
   if (loadState === "loading" && !raw.length) { $("content").innerHTML = skeleton(); return; }
@@ -4938,6 +5325,10 @@ async function initDb() {
   db.collection("tickets").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); tkCls = { ...n, ...Object.fromEntries(Object.entries(tkCls).filter(([k, v]) => !n[k] || (n[k].at || 0) < (v.at || 0))) }; render(); }, () => {});
   db.collection("pauta_req").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); pautaReq = n; render(); setTimeout(alertasPorPautar, 1500); }, () => {});
   db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; render(); }, () => {});
+  db.collection("ro_2500").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); ro2500 = n; render(); }, () => {});
+  db.collection("ro_tareas").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); roTareas = n; render(); }, () => {});
+  db.collection("ro_done").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); roDone = n; render(); }, () => {});
+  db.collection("pronostico").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); pronSnaps = n; render(); }, () => {});
   db.collection("todo").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); todoDocs = n; render(); }, () => {});
   db.collection("no_contactar").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); noContactar = n; render(); }, () => {});
   db.collection("recuperados").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); recuperados = n; render(); }, () => {});
@@ -4984,6 +5375,15 @@ document.addEventListener("click", e => {
   if (t.closest("[data-cohretry]")) { loadCoh(true); return; }
   const cm_ = t.closest("[data-copymsg]"); if (cm_) { const tk = todoTasks().find(x => x.key === cm_.dataset.copymsg); if (tk && tk.msg) { const txt = tk.msg(ownerOf({ ...tk, d:todoDocs[tk.key] }) || "tu ejecutivo"); (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast("Mensaje copiado"), () => toast("No se pudo copiar")); } return; }
   const ts_ = t.closest("[data-todosub]"); if (ts_) { todoSub = ts_.dataset.todosub; render(); return; }
+  const rt_ = t.closest("[data-rotab]"); if (rt_) { roTab = rt_.dataset.rotab; render(); return; }
+  const rk_ = t.closest("[data-rocheck]"); if (rk_) { const [tid, f] = rk_.dataset.rocheck.split("|"); roToggle(tid, f, rk_.checked); return; }
+  const ra_ = t.closest("[data-roadd]"); if (ra_) { roForm = !roForm; render(); if (roForm) setTimeout(() => { const i = document.getElementById("ro-txt"); if (i) i.focus(); }, 0); return; }
+  const rs_ = t.closest("[data-rosave]"); if (rs_) { roGuardarTarea(); return; }
+  const rd_ = t.closest("[data-rodel]"); if (rd_) { roBorrarTarea(rd_.dataset.rodel); return; }
+  const rw_ = t.closest("[data-roweek]"); if (rw_) { const v = Number(rw_.dataset.roweek); roWeekOff = v === 0 ? 0 : roWeekOff + v; render(); return; }
+  const rp_ = t.closest("[data-roperdido]"); if (rp_) { const k = rp_.dataset.roperdido; const on = !(ro2500[k] && ro2500[k].perdido); roGuardar2500(k, { perdido:on || null }); if (on) toast("Marcada como perdida"); return; }
+  const rfr_ = t.closest("[data-rofechareset]"); if (rfr_) { roGuardar2500(rfr_.dataset.rofechareset, { fecha:null }); return; }
+  const rat_ = t.closest("[data-roatr]"); if (rat_) { todoFilter = rat_.dataset.roatr; todoView = "atr"; render(); try { window.scrollTo(0, 0); } catch (_) {} return; }
   const pm_ = t.closest("[data-progm]"); if (pm_) { progMode = pm_.dataset.progm; render(); return; }
   const pdy_ = t.closest("[data-progdia]"); if (pdy_) { progDia = pdy_.dataset.progdia; progMode = "dia"; render(); try { window.scrollTo(0, 0); } catch (_) {} return; }
   const pms_ = t.closest("[data-progmes]"); if (pms_) { progMes = pms_.dataset.progmes; render(); return; }
@@ -5075,6 +5475,8 @@ setInterval(renderUpdated, 60000);
 setInterval(() => { if (mcp && slkTkState !== "loading") loadSlackTickets(true); if (mcp && vbState !== "loading") loadVambe(true); if (mcp && segRespState !== "loading") loadSegResp(true); }, 10 * 60 * 1000);
 window.addEventListener("hashchange", () => { actOn = location.hash === "#actividad"; render(); });
 document.addEventListener("change", e => {
+  const rf = e.target && e.target.dataset && e.target.dataset.rofecha;
+  if (rf) { const v = e.target.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v)) { roGuardar2500(rf, { fecha:v }); toast(`Renovación movida al ${fmtShort(v)}`); } return; }
   const kh = e.target && e.target.dataset && e.target.dataset.knhecho;
   if (kh) { const sel = document.querySelector(`[data-knquien="${kh}"]`); const quien = (sel && sel.value) || localStorage_get("crm_autor") || ""; try { localStorage.setItem("crm_autor", quien); } catch (_) {} cambiarNota(kh, { estado:"cambio", hechoPor:quien, hechoAt:hoyMx() }); toast("Pasó a Cambios"); return; } const c = e.target && e.target.closest && e.target.closest("[data-todochk]"); if (c) todoToggle(c.dataset.todochk, c.checked); const dd = e.target && e.target.dataset && e.target.dataset.tkd; if (dd) { if (dd === "desde") tkDesde = e.target.value; else tkHasta = e.target.value; render(); } });
 
