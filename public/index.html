@@ -3538,19 +3538,6 @@ function renderTodo(mode = "hoy") {
   // al elegir a una persona, solo se ven las pestañas donde tiene tareas
   const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter) || todoFilter === "done"; // en Hechas y por persona solo se ven las categorías con tareas
   const cuenta = g => show.filter(t => t.grupo === g).length;
-  const selCol = OWNER_COLOR[todoFilter] || "gray";
-  // Seguimiento siempre se ve (ahí están el CSV del día y "Ya envié el template"), aunque no haya respuestas
-  const visG = g => cuenta(g) || (g === "Seguimiento" && todoFilter !== "done" && todoFilter !== "Moy");
-  const macrosVis = (porPersona ? TODO_MACROS.filter(m => m[1].some(visG)) : TODO_MACROS).filter(m => m[0] !== "Vambe" || todoFilter === "Moy");
-  if (macrosVis.length && !macrosVis.some(m => m[0] === todoMacro)) todoMacro = macrosVis[0][0];
-  const mtabs = macrosVis.map(([m, gs]) => `<button aria-pressed="${todoMacro === m}" data-todomacro="${esc(m)}">${esc(m)}<span class="n">${gs.reduce((x, g) => x + cuenta(g), 0)}</span></button>`).join("");
-  const enMacro = (TODO_MACROS.find(m => m[0] === todoMacro) || TODO_MACROS[0])[1];
-  const gruposVis = porPersona ? enMacro.filter(visG) : enMacro;
-  if (gruposVis.length && !gruposVis.includes(todoGrupo)) todoGrupo = gruposVis[0];
-  const gtabs = gruposVis.map(g => `<button aria-pressed="${todoGrupo === g}" data-todog="${esc(g)}">${esc(g)}<span class="n">${show.filter(t => t.grupo === g).length}</span></button>`).join("");
-  const groups = {};
-  const subs = TODO_SUBTABS[todoGrupo];
-  if (subs && !subs.some(([k]) => k === todoSub)) todoSub = subs[0][0];
   // en Seguimiento 8 / 15 días el número es cuántos WhatsApps trae el CSV de hoy (con el filtro de persona); si alguien ya respondió se agrega aparte
   const segCsvN = k => {
     const hoy = localToday();
@@ -3558,6 +3545,21 @@ function renderTodo(mode = "hoy") {
     const filas = (segSnap[k] || []).filter(x => !TODO_FILTRO_PERSONAS.includes(todoFilter) || x.owner === todoFilter);
     return k === "seg15" ? new Set(filas.map(x => x.telefono + "|" + x.vacante)).size : new Set(filas.map(x => x.telefono)).size;
   };
+  // Seguimiento suma los WhatsApps de los CSV de hoy (8 + 15 días) más las respuestas; así Atención a cliente no sale en 0
+  const cuentaG = g => cuenta(g) + (g === "Seguimiento" && todoFilter !== "done" ? segCsvN("seg8") + segCsvN("seg15") : 0);
+  const selCol = OWNER_COLOR[todoFilter] || "gray";
+  // Seguimiento siempre se ve (ahí están el CSV del día y "Ya envié el template"), aunque no haya respuestas
+  const visG = g => cuenta(g) || (g === "Seguimiento" && todoFilter !== "done" && todoFilter !== "Moy");
+  const macrosVis = (porPersona ? TODO_MACROS.filter(m => m[1].some(visG)) : TODO_MACROS).filter(m => m[0] !== "Vambe" || todoFilter === "Moy");
+  if (macrosVis.length && !macrosVis.some(m => m[0] === todoMacro)) todoMacro = macrosVis[0][0];
+  const mtabs = macrosVis.map(([m, gs]) => `<button aria-pressed="${todoMacro === m}" data-todomacro="${esc(m)}">${esc(m)}<span class="n">${gs.reduce((x, g) => x + cuentaG(g), 0)}</span></button>`).join("");
+  const enMacro = (TODO_MACROS.find(m => m[0] === todoMacro) || TODO_MACROS[0])[1];
+  const gruposVis = porPersona ? enMacro.filter(visG) : enMacro;
+  if (gruposVis.length && !gruposVis.includes(todoGrupo)) todoGrupo = gruposVis[0];
+  const gtabs = gruposVis.map(g => `<button aria-pressed="${todoGrupo === g}" data-todog="${esc(g)}">${esc(g)}<span class="n">${cuentaG(g)}</span></button>`).join("");
+  const groups = {};
+  const subs = TODO_SUBTABS[todoGrupo];
+  if (subs && !subs.some(([k]) => k === todoSub)) todoSub = subs[0][0];
   const subN = k => {
     const tareas = show.filter(t => t.grupo === todoGrupo && (t.tipoVista || t.tipo) === k).length;
     if (k !== "seg8" && k !== "seg15") return `<span class="n">${tareas}</span>`;
