@@ -1669,7 +1669,6 @@ function renderResumen() {
   const hoy = (renovMeta.ahora || "").slice(0, 10) || localToday();
   // Real del día = lo que se cobró ese día (aunque su renovación venciera antes); Máximo posible / Esperado = lo que vence ese día
   const pagadoEn = (x, d) => x._e === "renovado" && String(x.renov_at || "").slice(0, 10) === d;
-  const realDe = (s0, d) => { const ps = rows.filter(x => pagadoEn(x, d)); return { ...s0, renovado:ps.reduce((a, x) => a + (x.paid != null ? x.paid : x.amount), 0), nRen:ps.length }; };
   // lo que se tiene que renovar hoy (vence hoy) y, aparte, lo que se cobró hoy pero vencía otro día
   const today = rows.filter(x => x.due === hoy);
   const t = renovSum(today);
@@ -1681,8 +1680,11 @@ function renderResumen() {
     ${otrosHoy.length ? `<div class="today-list">${otrosHoy.map(x => `<div class="tl-row"><div class="tl-name"><div class="v-name">${esc(x.empresa || x.email || "—")}</div><div class="v-co">${x.fuera ? "Renovación que no estaba en el Posible" : x.due < hoy ? `Su renovación vencía el ${esc(fmtShort(x.due))}: se cobró hoy, ${diasEntre(x.due, hoy, () => true)} ${diasEntre(x.due, hoy, () => true) === 1 ? "día" : "días"} tarde` : `Su renovación vence el ${esc(fmtShort(x.due))}: la pagó antes`}</div></div><div class="tl-amt good">${money(x.paid != null ? x.paid : x.amount)}</div><div class="tl-p"></div></div>`).join("")}</div>` : '<div class="small muted">Hoy no se cobró nada de otros días.</div>'}
     <div class="small" style="margin-top:8px">Cobrado hoy en el sheet: <b class="good">${money(cobradoHoyDeHoy + cobradoOtros)}</b> = ${money(cobradoHoyDeHoy)} de lo que vencía hoy + ${money(cobradoOtros)} de otros días</div></div>` : "";
   const days = Array.from({ length:7 }, (_, i) => { const d = new Date(renovMeta.wk0 + "T12:00:00"); d.setDate(d.getDate() + i); return ymd(d); });
-  const w = renovSum(rows);
-  const perDay = days.map(d => ({ d, ...realDe(renovSum(rows.filter(x => x.due === d)), d) }));
+  // Real de la semana = renovaciones cobradas en la semana según la fecha de pago del sheet (aunque vencieran antes o después), igual que el sheet
+  const cobradas = useSheet ? sheetToRenov(renovMeta.wk0.slice(0, 7) + "-01", sumaDias(finDeMes(sumaDias(w1, -1).slice(0, 7)), 1)).filter(x => x.estado === "renovado" && x.renov_at && String(x.renov_at).slice(0, 10) >= renovMeta.wk0 && String(x.renov_at).slice(0, 10) < w1) : rows.filter(x => x._e === "renovado");
+  const pagoDe = x => x.paid != null ? x.paid : x.amount;
+  const w = { ...renovSum(rows), renovado:cobradas.reduce((a, x) => a + pagoDe(x), 0), nRen:cobradas.length };
+  const perDay = days.map(d => { const ps = cobradas.filter(x => String(x.renov_at).slice(0, 10) === d); return { d, ...renovSum(rows.filter(x => x.due === d)), renovado:ps.reduce((a, x) => a + pagoDe(x), 0), nRen:ps.length }; });
   // gráfica hoy
   const maxT = Math.max(1, t.esperado);
   const bar = (label, v, color) => `<div class="hb"><div class="hb-l">${label}</div><div class="hb-track"><div class="hb-fill" style="width:${Math.max(0, Math.min(100, v / maxT * 100))}%;background:${color}"></div></div><div class="hb-v">${money(v)}</div></div>`;
@@ -1745,7 +1747,7 @@ function renderResumen() {
     </div>
   </div>
   <div class="rsec"><div class="rsec-h">Esta semana · ${esc(fmtShort(days[0]))} – ${esc(fmtShort(days[6]))}</div>
-    <div class="kpis">${kpi("Máximo posible semana", money(w.esperado), `${w.n} renovaciones · fijo`)}${kpi("Real posible", money(w.esperado - w.cancelado), w.cancelado ? `máximo − ${money(w.cancelado)} de ${w.nCan} ${w.nCan === 1 ? "cancelación" : "cancelaciones"}` : "sin cancelaciones")}${kpi("Esperado", money(w.pronostico), "con los semáforos y el trabajo del equipo")}${kpi("Real", money(w.renovado), `${w.nRen} ${w.nRen === 1 ? "renovación" : "renovaciones"} ya cobradas`, "good")}</div>
+    <div class="kpis">${kpi("Máximo posible semana", money(w.esperado), `${w.n} renovaciones · fijo`)}${kpi("Real posible", money(w.esperado - w.cancelado), w.cancelado ? `máximo − ${money(w.cancelado)} de ${w.nCan} ${w.nCan === 1 ? "cancelación" : "cancelaciones"}` : "sin cancelaciones")}${kpi("Esperado", money(w.pronostico), "con los semáforos y el trabajo del equipo")}${kpi("Real", money(w.renovado), `${w.nRen} ${w.nRen === 1 ? "renovación cobrada" : "renovaciones cobradas"} esta semana · igual que el sheet`, "good")}</div>
     ${weekChart}
     <div class="tablewrap" style="margin-top:18px"><table style="min-width:520px"><thead><tr><th><button>Día</button></th><th class="num"><button>Máximo posible</button></th><th class="num"><button>Real posible</button></th><th class="num"><button>Esperado</button></th><th class="num"><button>Real</button></th></tr></thead><tbody>${perDay.map((d, i) => `<tr class="${d.d === hoy ? "daytoday" : ""}"><td>${DIAS[i]} ${esc(fmtShort(d.d))}${d.d === hoy ? ' <span class="tag blue">hoy</span>' : ""}</td><td class="num">${money(d.esperado)}</td><td class="num">${money(d.esperado - d.cancelado)}</td><td class="num">${money(d.pronostico)}</td><td class="num">${d.d > hoy ? '<span class="muted">—</span>' : `<span class="good">${money(d.renovado)}</span>`}</td></tr>`).join("")}<tr class="daytotal"><td><b>Total semana</b></td><td class="num"><b>${money(w.esperado)}</b></td><td class="num"><b>${money(w.esperado - w.cancelado)}</b></td><td class="num"><b>${money(w.pronostico)}</b></td><td class="num"><b class="good">${money(w.renovado)}</b></td></tr></tbody></table></div>
   </div>
