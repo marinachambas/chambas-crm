@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 3.3 · ChambasAI</title>
+<title>Growth 3.4 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -489,7 +489,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 3.3</h1>
+    <h1 id="app-name">Growth 3.4</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -1317,7 +1317,7 @@ async function alertasPorPautar() {
   } finally { porPautarCorriendo = false; }
 }
 const SLACK_ALERTA_MACROS = new Set(["Soporte", "Facturación", "Vambe"]);
-const SOPORTE_AVISAR = ["Berny", "Aitana"];
+const SOPORTE_AVISAR = ["Berny", "Aitana", "Ilan"];
 const SLACK_RESUMEN_MACROS = new Set(["Revenue", "Atención a cliente"]);
 const CRM_URL = "https://chambas-crm.vercel.app";
 const tagSlack = o => SLACK_IDS[o] ? `<@${SLACK_IDS[o]}>` : `*${o === "Berny" ? "Bernardo" : o}*`;
@@ -1357,7 +1357,7 @@ async function alertaTareaNueva(t, owner) {
   const titulo = (TODO_TIPOS[t.tipo] || {}).titulo || t.grupo;
   const detalle = (t.lines || []).map(sinHtml).filter(Boolean).slice(0, 2).join("\n");
   const liga = t.tipo === "vambe" ? `<${t.vambe || VAMBE_APP}|Abrir chat en Vambe>` : t.a && t.a.wa && kapso[normPh(t.a.wa)] ? `<https://inbox.kapso.ai/projects/${KAPSO_PROJECT}?conversation_id=${encodeURIComponent(kapso[normPh(t.a.wa)].convs.slice().sort((x, y) => (y.at > x.at ? 1 : -1))[0].id)}|Abrir en Kapso>` : "";
-  // en Soporte se avisa a todo el equipo de soporte (Bernardo y Aitana), además de a quien le tocó
+  // en Soporte se avisa a todo el equipo de soporte (Bernardo, Aitana e Ilan), además de a quien le tocó
   const extra = macroDe(t.grupo) === "Soporte" ? SOPORTE_AVISAR.filter(o => o !== owner && activaEn(o, localToday()) && SLACK_IDS[o]).map(tagSlack) : [];
   const ok = await postSlack(`🆕 ${tagSlack(owner)} tienes una tarea nueva de *${macroDe(t.grupo)}*${extra.length ? ` (cc ${extra.join(" ")})` : ""}${((TODO_MACROS.find(m => m[0] === macroDe(t.grupo)) || [0, []])[1].length > 1) ? ` › ${t.grupo}` : ""} · ${titulo}\n*${sinHtml(t.head || (t.a && t.a.empresa) || "")}*${detalle ? "\n" + detalle : ""}\n${liga ? liga + " · " : ""}<${CRM_URL}|Ver en el To-do>`);
   if (!ok) { try { await db.collection("slack_avisos").doc(id).delete(); } catch (_) {} }
@@ -2549,7 +2549,7 @@ async function marcarSegEnviado(sub, deshacer) {
 // ---------- Seguimiento 8/15 días: respuestas a los templates de Kapso ----------
 const SEG_TPL = /^seguimiento_(8|15)dias_(aitana|ilan|bernardo)$/i;
 // Ilan salió de Growth (3 dic): si alguien responde a un template viejo de Ilan, le toca a Aitana
-const SEG_TPL_OWNER = { aitana:"Aitana", ilan:"Aitana", bernardo:"Berny" };
+const SEG_TPL_OWNER = { aitana:"Aitana", ilan:"Ilan", bernardo:"Berny" };
 let segResp = [], segRespState = "idle", segRespErr = "";
 async function loadSegResp(fresh = false) {
   if (!mcp || segRespState === "loading") return;
@@ -2675,7 +2675,7 @@ async function resolverPauta(vid, pautar) {
 let progMode = "hoy", progDia = "", progMes = "";
 // a partir de qué día sale cada persona en Progreso
 const TODO_LANZ = "2026-11-12"; // el To-do se lanzó este día: el calendario empieza aquí
-const PERSONA_DESDE = { Aitana:"2026-12-03" };
+const PERSONA_DESDE = { Aitana:"2026-12-03", Ilan:"2026-12-07" };
 const activaEn = (o, f) => !PERSONA_DESDE[o] || f >= PERSONA_DESDE[o];
 const addDias = (f, n) => ymd(new Date(new Date(f + "T12:00:00").getTime() + n * 864e5));
 // hechas y pendientes de un periodo: pendientes = las que seguían abiertas al cierre del último día (si el periodo incluye hoy, las pendientes de hoy)
@@ -2730,8 +2730,9 @@ function renderProgCalendario() {
     <div class="cal">${["L", "M", "M", "J", "V", "S", "D"].map(x => `<div class="cal-h">${x}</div>`).join("")}${celdas.join("")}</div>
     <div class="foot">Cada día muestra solo a quien tuvo tareas asignadas ese día, con su % de cumplimiento de ese día (tareas hechas ese día ÷ hechas + pendientes al cierre del día), de mayor a menor · 🏆 el que más hizo · 🟢 80% o más · 🟡 50–79% · 🔴 menos de 50% · empieza el 12 de noviembre, cuando se lanzó el To-do · sábados y domingos quedan vacíos · pica un día para ver el detalle</div>`;
 }
-const PROG_PERSONAS = ["Rodrigo", "Berny", "Moy", "Aitana"];
-const EQUIPO_SOPORTE = ["Aitana"]; // ya listos en To-do, Progreso, Tiempo de respuesta y Actividad; todavía sin tareas asignadas
+const PROG_PERSONAS = ["Rodrigo", "Berny", "Moy", "Aitana", "Ilan"];
+// desde Growth 3.4 Bernardo, Aitana e Ilan tienen el mismo rol: mismas tareas y mismas métricas
+const EQUIPO_SOPORTE = [];
 const PROG_RB = [
   ["contactados", "Clientes contactados"], ["fac_emi", "Facturas emitidas"], ["seg8", "Seguimiento clientes 8 días"], ["seg15", "Seguimiento clientes 15 días"], ["seg8r", "Respondieron seguimiento 8 días"], ["seg15r", "Respondieron seguimiento 15 días"],
   ["quejas", "Quejas atendidas"], ["pack_pub", "Cuentas $2,500 que publicaron"], ["vac0", "Vacantes revisadas"], ["pdec", "Decisiones de pauta"],
@@ -2782,7 +2783,9 @@ function renderProgreso() {
         ["Facturas emitidas", cnt("fac_emi"), ""],
         ["Seguimiento clientes 8 días", cnt("seg8", "seg10", "seg8r"), ""],
         ["Seguimiento clientes 15 días", cnt("seg15") + cnt("seg15r"), ""],
-        ["Quejas atendidas", cnt("quejas", "ticket"), ""],
+        ["Tickets de soporte atendidos", cnt("ticket"), ""],
+        ["Recordatorios respondidos", cnt("rec"), ""],
+        ["Quejas atendidas", cnt("quejas"), ""],
         ["Cuentas $2,500 que publicaron", packPub, packTot ? `de ${packTot} contactadas · publicó en los 3 días siguientes` : "publicó en los 3 días después del contacto"],
         ["Vacantes revisadas", cnt("vac0"), ""],
         ["Contrataciones confirmadas", cnt("contrato"), ""],
@@ -2976,7 +2979,7 @@ const QUEJA_LBL = {
 const QUEJA_NOCONT = new Set(["no_reply", "t1_barrier_interview:reclutador"]);
 const QUEJA_MIN_NOCONT = 5;
 const lunesDe = d => { const x = new Date(d + "T12:00:00"); const k = (x.getDay() + 6) % 7; x.setDate(x.getDate() - k); return ymd(x); };
-const TODO_OWNERS = ["Rodrigo", "Berny", "Aitana"];
+const TODO_OWNERS = ["Rodrigo", "Berny", "Aitana", "Ilan"];
 // Rodrigo ya no recibe tareas nuevas. Ilan salió de Growth el 3 de diciembre: TODOS los clientes de Rodrigo van con Aitana para tareas NUEVAS desde el 3 de diciembre
 // (incluida la mitad que antes era de Ilan). Lo que Rodrigo dejó abierto se queda con él (o pasa a Berny / se elimina según la reestructura). Las cuentas nuevas siguen yendo con Berny.
 const NO_ASIGNAR = new Set(["Rodrigo"]);
@@ -2993,6 +2996,23 @@ function mitadRodrigo(acc) {
   return "Aitana";
 }
 const reemplazo = o => NO_ASIGNAR.has(o) ? ASIGNABLES[0] : o;
+// Growth 3.4 (7 dic): Ilan regresa. Bernardo, Aitana e Ilan tienen el mismo rol y el mismo tipo de tareas.
+// Cada cuenta nueva va con quien tenga menos cuentas ACTIVAS (con vacante activa o plan activo/con pago pendiente); las canceladas no cuentan.
+// Facturas y tickets de soporte van con el ejecutivo de la cuenta.
+const EJECUTIVOS = ["Berny", "Aitana", "Ilan"];
+const F_V34 = "2026-12-07";
+function cuentasActivas() {
+  const activas = new Set(raw.map(r => r.acc).filter(Boolean));
+  (typeof packRows !== "undefined" ? packRows : []).forEach(a => { if (a.acc && (a.status === "active" || a.status === "past_due")) activas.add(a.acc); });
+  const n = Object.fromEntries(EJECUTIVOS.map(o => [o, 0]));
+  Object.keys(accOwner).forEach(acc => { if (acc.startsWith("tel:") || !activas.has(acc)) return; const o = ejecDeCuenta(acc); if (n[o] != null) n[o]++; });
+  return { n, activas };
+}
+// a quién le toca la siguiente cuenta nueva: al que tenga menos cuentas activas (empate: Bernardo, Aitana, Ilan)
+function pickCuenta() {
+  const { n } = cuentasActivas();
+  return EJECUTIVOS.slice().sort((x, y) => n[x] - n[y] || EJECUTIVOS.indexOf(x) - EJECUTIVOS.indexOf(y))[0];
+}
 let todoDocs = {}, todoFilter = "all", todoGrupo = "Cuentas $2,500";
 const TODO_MACROS = [
   ["Vacantes", ["Cuentas $2,500", "Sin postulaciones", "Decisión de pauta", "Retro candidatos", "Contrataciones"]],
@@ -3330,7 +3350,8 @@ function todoTasks() {
     const cK = x.conv && tkCls[x.conv]; if (cK && cK.resuelto && cK.hasta && String(cK.hasta) >= x.at) return;
     const du = tkOwner(ph);
     if (du.acc && noContactar[du.acc]) return;
-    const owner = duenoSoporte(du.owner, { pide_at:x.at }, ph, x.conv) || "Berny";
+    let owner = duenoSoporte(du.owner, { pide_at:x.at }, ph, x.conv);
+    if (!owner) { const k = du.acc || ("tel:" + ph); owner = pickCuenta(); accOwner = { ...accOwner, [k]:{ owner, at:hoyMx(), origen:"ticket" } }; if (db) db.collection("todo_owner").doc(k).set(accOwner[k]).catch(() => {}); }
     const base = x.conv ? `tk:${x.conv}` : `tks:${x.ticket}`;
     const r = raw.find(v => normPh(v.wa) === ph);
     tasks.push({ key:keyReabre(base, x), conv:x.conv || "", asig, acc:du.acc || ("tel:" + ph), fixedOwner:owner, grupo:"Soporte", tipo:"ticket", peso:(Date.now() - new Date(x.at)) / 36e5, slack:true, motivoTxt:"pidió asistencia humana", slkEmpresa:x.empresa || "",
@@ -3395,7 +3416,7 @@ const TODO_TIPOS = {
   ticket:{ titulo:"Tickets de soporte sin resolver", instr:"Salen de los avisos de “asistencia humana” en Slack #tickets-soporte y de lo que detecta Claude en Kapso (sin duplicar la misma conversación). Tickets donde el cliente pidió hablar con una persona, quiere cancelar o quiere comprar más, y que siguen sin resolverse. Contestar en Kapso y marcar como hecha cuando quede resuelto." },
   react:{ titulo:"Clientes sin publicar en más de 3 meses", instr:"Clientes que llevan más de 3 meses sin publicar, no tienen vacantes activas ni plan, y no tienen quejas en Kapso. Escribirles para saber si tienen una nueva vacante que cubrir. El botón de WhatsApp abre con el mensaje escrito." },
   pagofallo:{ titulo:"Su pago no pasó", instr:"El cobro falló pero el cliente NO canceló su suscripción. Escribirle para que revise su método de pago o pague por transferencia. Desaparece sola cuando el cobro pasa o si cancela." },
-  rec:{ titulo:"¿Te contestó el cliente?", instr:"El día hábil anterior le escribiste a estos clientes. Marca si te contestaron: si no, la tarea vuelve en Reintentos para escribirles otra vez (máximo 3 mensajes en 3 días distintos)." },
+  rec:{ titulo:"¿Te contestó el cliente?", instr:"El día hábil anterior le escribiste a estos clientes por una cancelación, un pago fallido o la retro de sus candidatos (uno por contacto). Marca si te contestaron: si no, la tarea vuelve en Reintentos para escribirles otra vez (máximo 3 mensajes en 3 días distintos)." },
   reint:{ titulo:"Volver a escribir", instr:"Estos clientes no contestaron tu mensaje anterior. Escríbeles otra vez y marca la tarea como hecha; al día siguiente te va a llegar el recordatorio de si contestaron." },
   contrato:{ titulo:"Confirmar contratación con el cliente", instr:"Candidatos que ayer marcaron que ya los contrataron (el lunes también los del fin de semana). Confirmar con el cliente si de verdad quedaron contratados. La lista completa está en Insights › Contratados." },
   upsell:{ titulo:"Ofrecer el paquete de $2,500", instr:"Clientes que pagan por vacante y: tienen una vacante con más de 40 postulados en sus primeros 10 días, o han publicado más de una vacante con nosotros y tienen una vacante con buen rendimiento (semáforo verde). Ofrecerles el paquete de 5 vacantes por $2,500." },
@@ -3427,10 +3448,12 @@ const TIPOS_FACTURA = new Set(["fac_sol", "fac_emi", "fac_slack"]);
 const ownerOf = t => {
   const d = t.d;
   // Ilan salió de Growth: cualquier tarea que tuviera, o que estuviera apartada para él sin asignar, pasa a Aitana
-  if (d && (d.owner === "Ilan" || (!d.owner && d.sinAsignar))) return "Aitana";
+  if (d && ((d.owner === "Ilan" && (creadaDe(d) || "") < F_V34) || (!d.owner && d.sinAsignar))) return "Aitana";
   // una tarea ya asignada se queda con quien la tiene: Aitana empieza en limpio, sin nada que haya dejado Rodrigo
   if (d && d.owner && (t.fixedOwner || ejecValido(d.owner))) return d.owner;
-  if (TIPOS_FACTURA.has(t.tipo) && !(t.fixedOwner && t.fixedOwner !== "Rodrigo")) return poolFactura(t.key, t.asig || localToday());
+  // facturas: hasta el 6 dic por reparto; desde el 7 dic con el ejecutivo de la cuenta (Bernardo, Aitana o Ilan)
+  if (TIPOS_FACTURA.has(t.tipo) && (t.asig || localToday()) < F_V34 && !(t.fixedOwner && t.fixedOwner !== "Rodrigo")) return poolFactura(t.key, t.asig || localToday());
+  if (TIPOS_FACTURA.has(t.tipo)) { const e = ejecCuentaEn(t.acc, localToday()); if (e && e !== "Rodrigo") return e; }
   const fo = t.fixedOwner && t.fixedOwner !== "Rodrigo" ? t.fixedOwner : null;
   // si la tarea es de antes de que empezara Aitana, no se le pasa
   const o = fo || ejecCuentaEn(t.acc, t.asig && t.asig < localToday() ? t.asig : localToday()) || (t.fixedOwner === "Rodrigo" ? "Rodrigo" : null);
@@ -3499,16 +3522,19 @@ async function todoAssign(tasks) {
   // carga actual = tareas pendientes por ejecutivo
   const load = {}; TODO_OWNERS.forEach(o => { load[o] = 0; });
   tasks.forEach(t => { if (t.fixedOwner) return; const d = todoDocs[t.key]; if (d && d.done) return; const o = ownerOf({ ...t, d }); if (o && load[o] != null) load[o]++; });
-  const pick = () => ASIGNABLES.slice().sort((x, y) => (load[x] || 0) - (load[y] || 0) || ASIGNABLES.indexOf(x) - ASIGNABLES.indexOf(y))[0];
+  // tareas sueltas (sin cuenta): a quien tenga menos tareas pendientes
+  const pick = () => EJECUTIVOS.slice().sort((x, y) => (load[x] || 0) - (load[y] || 0) || EJECUTIVOS.indexOf(x) - EJECUTIVOS.indexOf(y))[0];
   // 1) cada cuenta nueva se queda con un ejecutivo (si ya tenía tareas asignadas, con ese)
   const seen = new Set();
   for (const t of needAcc) {
     if (seen.has(t.acc) || ejecDeCuenta(t.acc)) continue; seen.add(t.acc);
     const prev = Object.entries(todoDocs).map(([k, d]) => ({ k, d })).find(x => ejecValido(x.d.owner) && tasks.some(tt => tt.acc === t.acc && !tt.fixedOwner && tt.key === x.k));
     const telO = telOwnerDeCuenta(t.acc);
-    const owner = reemplazo((ejecValido(telO) && telO) || (prev && prev.d.owner) || (ejecValido(t.prevOwner) ? t.prevOwner : pick()));
+    const prevO = (ejecValido(telO) && telO) || (prev && prev.d.owner) || (ejecValido(t.prevOwner) ? t.prevOwner : null);
+    // cuenta nueva: con quien tenga menos cuentas activas
+    const owner = prevO && prevO !== "Rodrigo" ? prevO : pickCuenta();
     const n = tasks.filter(tt => tt.acc === t.acc && !tt.fixedOwner && !(todoDocs[tt.key] && todoDocs[tt.key].done)).length;
-    load[owner] += n;
+    load[owner] = (load[owner] || 0) + n;
     accOwner = { ...accOwner, [t.acc]:{ owner, at:hoyMx() } };
     try { await db.collection("todo_owner").doc(t.acc).set(accOwner[t.acc]); } catch (_) {}
   }
@@ -3561,7 +3587,7 @@ async function todoReassign(acc, key) {
   }
 }
 const OWNER_COLOR = { Rodrigo:"blue", Berny:"purple", Moy:"green", Ilan:"orange", Aitana:"pink" };
-const TODO_FILTRO_PERSONAS = ["Rodrigo", "Berny", "Moy", "Aitana"];
+const TODO_FILTRO_PERSONAS = ["Rodrigo", "Berny", "Moy", "Aitana", "Ilan"];
 const TODO_PERSISTE = new Set(["seg8", "seg10", "seg15", "cancel6"]);
 // fines de semana no se trabaja: lo que aparece sábado o domingo cuenta como asignado el lunes
 // Días de trabajo: tareas con mensajes a clientes solo de lunes a jueves (viernes, sábado y domingo → lunes).
@@ -3633,7 +3659,7 @@ function roAtrasadasEquipo() {
   if (Date.now() - _roAtrMemo.t < 1500) return _roAtrMemo.v;
   let atr = []; try { atr = todoAtrasadas(); } catch (_) { return []; }
   const hoy = localToday();
-  const out_ = ["Aitana", "Berny"].map(o => {
+  const out_ = ["Aitana", "Berny", "Ilan"].map(o => {
     const mine = atr.map(t => ({ t, o:ownerOf(t), n:t.d ? diasHabilesTipo(t.tipo, creadaDe(t.d), hoy) : 0 })).filter(x => x.o === o && x.n >= 2);
     return { o, n:mine.length, max:mine.length ? Math.max(...mine.map(x => x.n)) : 0 };
   }).filter(x => x.n);
@@ -4014,8 +4040,8 @@ function roCaso(x) {
   const hoy = localToday(), info = ro2500[roKey(x)] || {}, d = info.fecha || x.d;
   const c = roCuenta(x.cliente);
   let owner = (c.acc && (ejecCuentaEn(c.acc, d <= hoy ? d : hoy) || (accOwner[c.acc] && ejecValido(accOwner[c.acc].owner) && accOwner[c.acc].owner))) || "";
-  // las que no tienen a nadie: con Aitana (desde el 4 dic)
-  const sinNadie = !owner; if (sinNadie) owner = "Aitana";
+  // las que no tienen a nadie: con quien tenga menos cuentas activas (desde el 7 dic)
+  const sinNadie = !owner; if (sinNadie) owner = pickCuenta();
   const compra = sumaMeses(x.d, -2); // el paquete de $2,500 es bimestral
   const docs = Object.entries(todoDocs).filter(([, dd]) => c.acc && dd.acc === c.acc && !dd.eliminada && (creadaDe(dd) || "") >= compra);
   const hechas = docs.filter(([, dd]) => dd.done), ult = hechas.map(([, dd]) => String(dd.doneAt || "")).sort().pop() || "";
@@ -4041,7 +4067,7 @@ function roCasos2500(ini, fin) {
 function roAsignarSinNadie(casos) {
   if (!db) return;
   casos.filter(c => c.sinNadie && c.acc && !roAsignados[c.acc] && !(accOwner[c.acc] && ejecValido(accOwner[c.acc].owner))).forEach(c => {
-    roAsignados[c.acc] = 1; accOwner = { ...accOwner, [c.acc]:{ owner:"Aitana", at:hoyMx(), por:"sin asignar → Aitana ($2,500)" } };
+    const o = pickCuenta(); roAsignados[c.acc] = 1; accOwner = { ...accOwner, [c.acc]:{ owner:o, at:hoyMx(), por:"sin asignar → " + o + " ($2,500, menos cuentas activas)" } };
     db.collection("todo_owner").doc(c.acc).set(accOwner[c.acc]).catch(() => {});
   });
 }
@@ -4088,7 +4114,7 @@ function renderRo2500() {
   setTimeout(() => roAsignarSinNadie(casos), 0);
   const cnt = k => casos.filter(c => c.est[1] === k).length;
   const sem = k => `<span class="ro-dot ${k}"></span>`;
-  const porO = ["Aitana", "Berny"].map(o => { const m = casos.filter(c => c.owner === o); return `<div class="kpi"><div class="kpi-l">${tag(o, OWNER_COLOR[o] || "gray")}</div><div class="kpi-v">${m.length}</div><div class="kpi-s">${m.filter(c => c.hechas).length} contactadas · ${m.filter(c => c.renovo).length} renovaron</div></div>`; }).join("");
+  const porO = ["Aitana", "Berny", "Ilan"].map(o => { const m = casos.filter(c => c.owner === o); return `<div class="kpi"><div class="kpi-l">${tag(o, OWNER_COLOR[o] || "gray")}</div><div class="kpi-v">${m.length}</div><div class="kpi-s">${m.filter(c => c.hechas).length} contactadas · ${m.filter(c => c.renovo).length} renovaron</div></div>`; }).join("");
   const filas = casos.map(c => `<tr>
       <td>${sem(c.est[1])}</td>
       <td><div class="ro-cli"><b>${esc(c.empresa)}</b>${waBtn({ wa:c.wa, tel:c.tel })}${kapsoBtn(c.wa)}</div>${c.empresa !== c.cliente ? `<div class="small muted">${esc(c.cliente)}</div>` : ""}${(() => { const fl = roBanderas(c.wa); return fl.length ? `<div class="ro-flag">${fl.slice(0, 2).map(f => `<div><span class="tag red">🚩 ${esc(f.tipo)}</span>${f.at ? ` <span class="muted small">${esc(fmtShort(String(f.at).length > 10 ? mxDate(f.at) : String(f.at).slice(0, 10)))}</span>` : ""}${f.texto ? ` <span class="small">“${esc(String(f.texto).slice(0, 140))}${String(f.texto).length > 140 ? "…" : ""}”</span>` : ""}</div>`).join("")}</div>` : ""; })()}</td>
@@ -4220,16 +4246,16 @@ function renderRoStatus() {
   // % de renovación por persona (mes actual hasta hoy y mes anterior completo)
   // competencia del mes: cuentas con renovación en el mes (todo el mes) por ejecutivo; Rodrigo = sus clientes que renovaban antes del 3 dic; sin ejecutivo → Aitana
   // por ejecutivo: cada renovación posible del mes (igual que "Renovado a hoy"); $ renovado incluye las renovaciones de la hoja que no estaban en el Posible
-  const posE = posibleMes(ym), quienE = em => { const c = roCuenta(em), o0 = c.acc && ejecCuentaEn(c.acc, localToday()); return o0 === "Berny" || o0 === "Rodrigo" ? o0 : "Aitana"; };
-  const quienX = x => { const c = roCuenta(x.cliente), o0 = c.acc && ejecCuentaEn(c.acc, x.d); return o0 === "Berny" || o0 === "Rodrigo" ? o0 : "Aitana"; };
-  const filasE = ["Berny", "Aitana", "Rodrigo"].map(o => {
+  const posE = posibleMes(ym), quienE = em => { const c = roCuenta(em), o0 = c.acc && ejecCuentaEn(c.acc, localToday()); return o0 === "Berny" || o0 === "Rodrigo" || o0 === "Ilan" ? o0 : "Aitana"; };
+  const quienX = x => { const c = roCuenta(x.cliente), o0 = c.acc && ejecCuentaEn(c.acc, x.d); return o0 === "Berny" || o0 === "Rodrigo" || o0 === "Ilan" ? o0 : "Aitana"; };
+  const filasE = ["Berny", "Aitana", "Ilan", "Rodrigo"].map(o => {
     const xs = posE.filter(x => quienX(x) === o), ren = xs.filter(x => x.estatus === "PAGADO");
     const fuera = (posE.extra || []).filter(v => quienE(v.cliente) === o);
     return { o, total:xs.length, ren:ren.length, monto:ren.reduce((s, x) => s + (x.pagado != null ? x.pagado : x.monto), 0) + fuera.reduce((s, v) => s + v.monto, 0), nFuera:fuera.length,
       no:xs.filter(x => x.estatus === "NO RENUEVA").length, tasa:xs.length ? ren.length / xs.length : 0 };
   }).filter(f => f.total || f.nFuera);
   const totE = filasE.reduce((a, f) => ({ total:a.total + f.total, ren:a.ren + f.ren, monto:a.monto + f.monto, no:a.no + f.no }), { total:0, ren:0, monto:0, no:0 });
-  const nomE = { Berny:"Bernardo", Aitana:"Aitana", Rodrigo:"Rodrigo" };
+  const nomE = { Berny:"Bernardo", Aitana:"Aitana", Ilan:"Ilan", Rodrigo:"Rodrigo" };
   const tablaPct = `<div class="ro-card"><div class="ro-card-h"><b>Renovaciones de ${esc(nom(ym))} por ejecutivo</b><span class="small muted">todo el mes · tasa = renovaciones ÷ renovaciones posibles</span></div>
     <div class="tablewrap"><table style="min-width:560px"><thead><tr><th><button>Ejecutivo</button></th><th class="num"><button># renovaciones</button></th><th class="num"><button>$ real</button></th><th class="num"><button>Tasa de renovación</button></th></tr></thead><tbody>${filasE.map(f => `<tr>
       <td>${tag(nomE[f.o], OWNER_COLOR[f.o] || "gray")}${f.o === "Rodrigo" ? '<div class="small muted">clientes que renovaban antes del 3 dic</div>' : ""}</td>
@@ -4326,7 +4352,9 @@ function renderTodo(mode = "hoy") {
   const resumenAtr = mode === "atr" ? `<div class="atr-sum">${TODO_FILTRO_PERSONAS.map(o => { const mine = open.filter(t => t.owner === o); if (!mine.length) return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <span class="good">al día ✓</span></div>`; const n = Math.max(0, ...mine.map(t => t.d ? diasHabilesTipo(t.tipo, creadaDe(t.d), hoyD) : 0)); return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <b class="${mine.length >= 10 ? "zero" : "low"}">${mine.length}</b> ${mine.length === 1 ? "atrasada" : "atrasadas"} <span class="muted small">· la más vieja de hace ${n} ${n === 1 ? "día" : "días"}</span></div>`; }).join("")}</div>` : "";
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
   if (todoFilter === "Rodrigo" && mode !== "atr") return renderRodrigo(chips, selCol);
-  return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>
+  const ca = cuentasActivas().n, sigC = pickCuenta();
+  const lineaCuentas = mode === "atr" ? "" : `<div class="small muted" style="margin-top:6px">Cuentas activas: ${EJECUTIVOS.map(o => `${o === "Berny" ? "Bernardo" : o} <b>${ca[o]}</b>`).join(" · ")} · la siguiente cuenta nueva va con <b>${sigC === "Berny" ? "Bernardo" : sigC}</b></div>`;
+  return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>${lineaCuentas}
     <div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>
     ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
     ${subHtml}${todoGrupo === "Seguimiento" && mode !== "atr" ? (() => {
@@ -4356,7 +4384,7 @@ function renderTodo(mode = "hoy") {
     })() : ""}${diagC}
     ${!db ? `<div class="note">En esta vista no se pueden guardar tareas.</div>` : ""}
     ${html || `<div class="state"><b>${todoFilter === "done" ? "Todavía no hay tareas hechas" : "No hay tareas pendientes"}</b></div>`}
-    <div class="foot">Las tareas se generan con los datos del CRM y las tareas nuevas van con ${ASIGNABLES.join(" y ")} (cada cuenta se queda con su ejecutivo; lo que ya tenía Rodrigo se queda con él) · los upsells los atiende Moy · clic en el nombre para reasignar · al marcar la casilla queda como hecha para todo el equipo</div>`;
+    <div class="foot">Las tareas se generan con los datos del CRM y cada cuenta se queda con su ejecutivo (Bernardo, Aitana o Ilan) y las cuentas nuevas van con quien tenga menos cuentas activas; facturas y tickets van con el ejecutivo de la cuenta · los upsells los atiende Moy · clic en el nombre para reasignar · al marcar la casilla queda como hecha para todo el equipo</div>`;
 }
 
 // ---------- Soporte › Escribió: inbox de tickets ----------
@@ -4458,7 +4486,7 @@ async function assignTicketOwners(rows) {
   for (const t of pend) {
     const k = t.acc || ("tel:" + t.ph);
     if (hechos.has(k) || ejecDeCuenta(k)) continue; hechos.add(k);
-    const owner = ASIGNABLES[Math.floor(Math.random() * ASIGNABLES.length)];
+    const owner = pickCuenta();
     accOwner = { ...accOwner, [k]:{ owner, at:hoyMx(), origen:"ticket" } };
     try { await db.collection("todo_owner").doc(k).set(accOwner[k]); } catch (_) {}
   }
@@ -4476,6 +4504,8 @@ const soporteOwner = (o, c) => (o && NO_ASIGNAR.has(o) && !(c && c.resuelto)) ? 
 function duenoSoporte(o, c, ph, convId) {
   const d = convId && todoDocs["tk:" + convId]; if (d && d.owner) return d.owner;
   const asig = asignacionTicket(c.pide_at || c.hasta);
+  // desde el 7 dic: el ejecutivo de la cuenta (si no tiene, se le asigna a quien tenga menos cuentas activas)
+  if (asig >= F_V34) return EJECUTIVOS.includes(o) ? o : null;
   if (asig >= F_AITANA) return poolSoporte(ph + "|" + (c.pide_at || c.hasta || ""), asig);
   return soporteOwner(o === "Aitana" || o === "Ilan" ? "Berny" : o, c);
 }
@@ -4522,6 +4552,7 @@ function renderTickets() {
     ${kp("Rodrigo", "Rodrigo", porO("Rodrigo"), "var(--text)")}
     ${kp("Berny", "Bernardo", porO("Berny"), "var(--text)")}
     ${kp("Aitana", "Aitana", porO("Aitana"), "var(--text)")}
+    ${kp("Ilan", "Ilan", porO("Ilan"), "var(--text)")}
     ${kp("Moy", "Moy", porO("Moy"), "var(--text)")}
     ${kp("Bot", "Bot", porBot, "var(--text)")}
     ${kp("resequipo", "Resueltos por el equipo", resEq, "#0f7b6c")}
@@ -4530,7 +4561,7 @@ function renderTickets() {
   </div>`;
   const mots = `<div class="small muted" style="letter-spacing:.04em;margin:14px 0 6px">MOTIVOS Y SEÑALES · POR QUÉ NOS BUSCAN</div><div class="tk-grid">${TK_MOT.map(([k, l, col]) => `<button class="tk-kpi tk-mot${tkFiltro === "m:" + k ? " on" : ""}" style="border-top:3px solid ${col}" data-tkf="m:${k}"><div class="tk-kl">${l}</div><div class="tk-kv" style="color:${col}">${rows.filter(t => t.mot.includes(k)).length}</div></button>`).join("")}</div>`;
   const f = tkFiltro;
-  const list = rows.filter(t => !f || f === "all" || f === "noop" ? true : f === "facpend" ? (t.c && t.c.motivos.includes("facturacion") && !t.c.resuelto) : f === "sindueno" ? !t.owner : ["Rodrigo", "Berny", "Aitana", "Moy", "Bot"].includes(f) ? t.owner === f : f === "resequipo" ? (t.c && t.c.resuelto && t.c.equipo) : f === "resbot" ? (t.c && t.c.resuelto && !t.c.equipo) : f.startsWith("m:") ? t.mot.includes(f.slice(2)) : true)
+  const list = rows.filter(t => !f || f === "all" || f === "noop" ? true : f === "facpend" ? (t.c && t.c.motivos.includes("facturacion") && !t.c.resuelto) : f === "sindueno" ? !t.owner : ["Rodrigo", "Berny", "Aitana", "Ilan", "Moy", "Bot"].includes(f) ? t.owner === f : f === "resequipo" ? (t.c && t.c.resuelto && t.c.equipo) : f === "resbot" ? (t.c && t.c.resuelto && !t.c.equipo) : f.startsWith("m:") ? t.mot.includes(f.slice(2)) : true)
     .sort((a, b) => String(b.activo).localeCompare(String(a.activo)));
   const motLbl = Object.fromEntries(TK_MOT.map(([k, l, c]) => [k, [l.replace(/^[^\wÁÉÍÓÚáéíóúñÑ]+\s*/, ""), c]]));
   const body = list.slice(0, 300).map(t => `<tr>
@@ -4546,7 +4577,7 @@ function renderTickets() {
     : sinCls ? `<div class="note">${sinCls} ${sinCls === 1 ? "ticket sin clasificar" : "tickets sin clasificar"}. ${sample ? `<button class="linkbtn" data-tkcls>Clasificar ahora</button> · también se clasifican al picar Actualizar.` : "Pica Actualizar para clasificarlos."}</div>` : "";
   return `${head}${kpis}${mots}${note}
     ${list.length ? `<div class="tablewrap" style="margin-top:14px"><table style="min-width:1000px"><thead><tr><th><button>Cliente</button></th><th><button>Dueño</button></th><th><button>Motivo</button></th><th><button>Estado</button></th><th><button>Resumen</button></th><th><button>Creado</button></th></tr></thead><tbody>${body}</tbody></table></div>` : `<div class="state"><b>No hay tickets en este filtro</b></div>`}
-    <div class="foot">Cada conversación con el número de Soporte en Kapso es un ticket · dueño: Moy si quiere comprar más · si pide hablar con una persona o quiere cancelar: hasta el 2 dic el ejecutivo de la cuenta; desde el 3 dic se reparte parejo entre Bernardo y Aitana · el Bot en todo lo demás · motivos y “resuelto por equipo o bot” los clasifica Claude leyendo la conversación · reincidente = escribió más de una vez en el rango · clic en un recuadro para filtrar</div>`;
+    <div class="foot">Cada conversación con el número de Soporte en Kapso es un ticket · dueño: Moy si quiere comprar más · si pide hablar con una persona o quiere cancelar: hasta el 2 dic el ejecutivo de la cuenta; del 3 al 6 dic parejo entre Bernardo y Aitana; desde el 7 dic el ejecutivo de la cuenta (Bernardo, Aitana o Ilan; si no tiene, quien tenga menos cuentas activas) · el Bot en todo lo demás · motivos y “resuelto por equipo o bot” los clasifica Claude leyendo la conversación · reincidente = escribió más de una vez en el rango · clic en un recuadro para filtrar</div>`;
 }
 
 // ---------- Renovaciones desde la hoja "Revenue" (fuente de verdad del equipo) ----------
@@ -4734,7 +4765,7 @@ const sheetNote = () => sheetState === "ok" ? `<div class="small muted" style="m
 
 // ---------- Notas por cliente + Insights › Clientes ----------
 let notas = {}, notaOpen = null, cliRows = [], cliState = "idle", cliSort = "invertido", sheetTotales = {};
-const NOTA_AUTORES = ["Rodrigo", "Berny", "Moy", "Aitana", "Marina"];
+const NOTA_AUTORES = ["Rodrigo", "Berny", "Moy", "Aitana", "Ilan", "Marina"];
 function notasDe(acc, email, tel) {
   const em = String(email || "").toLowerCase(), ph = normPh(tel || "");
   return Object.entries(notas).map(([id, n]) => ({ id, ...n })).filter(n => (acc && n.acc === acc) || (em && String(n.email || "").toLowerCase() === em) || (ph && normPh(n.tel || "") === ph))
@@ -4937,6 +4968,8 @@ function renderActividad() {
 let contactos = {};
 const COM_CAT = { pagofallo:"Pagos fallidos", pack0:"Cuentas $2,500 sin publicar", quejas:"Retro candidatos", seg8:"Seguimiento 8 días", seg10:"Seguimiento 8 días", seg15:"Seguimiento 15 días", seg8r:"Seguimiento 8 días", seg15r:"Seguimiento 15 días", cancel6:"Cancelaciones", fac_sol:"Datos de factura", upsell:"Upsells", react:"Reactivaciones", contrato:"Contrataciones" };
 const MAX_INTENTOS = 3;
+// tipos de mensaje que generan recordatorio "¿te contestó?" (y reintentos): cancelaciones, pagos fallidos y retro de candidatos
+const REC_TIPOS = new Set(["cancel6", "pagofallo", "quejas"]);
 // guarda que se le escribió al cliente (al marcar como hecha una tarea de mensaje o un reintento)
 async function registrarContacto(tk, owner) {
   if (!db || !tk) return;
@@ -4952,7 +4985,11 @@ async function registrarContacto(tk, owner) {
   contactos = { ...contactos, [id]:doc };
   try { await db.collection("contactos").doc(id).set(doc); } catch (_) {}
 }
-async function responderContacto(id, resp) {
+async function responderContacto(ids, resp) {
+  // un recordatorio puede juntar varios mensajes al mismo contacto: la respuesta aplica a todos
+  const lista = String(ids || "").split(",").filter(Boolean);
+  if (lista.length > 1) { for (const id of lista) await responderContacto(id, resp); return; }
+  const id = lista[0];
   const prev = contactos[id]; if (!prev || !db) return;
   const doc = { ...prev, respuesta:resp, respAt:hoyMx() };
   contactos = { ...contactos, [id]:doc }; render();
@@ -4964,14 +5001,23 @@ const diasCadena = chain => new Set(Object.values(contactos).filter(c => c.chain
 function tareasComunicacion(hoy) {
   const out = [];
   const lista = Object.entries(contactos).map(([id, c]) => ({ id, ...c }));
-  // 1) recordatorios: al siguiente día hábil (lunes a viernes) preguntar si contestó
-  lista.filter(c => !c.respuesta).forEach(c => {
+  // 1) recordatorios: al siguiente día hábil (lunes a viernes) preguntar si contestó.
+  // Desde Growth 3.4: solo mensajes de cancelaciones, pagos fallidos y retro de candidatos, y uno por contacto (si le escribiste varias veces, sale una sola tarea)
+  const porContacto = new Map();
+  lista.filter(c => !c.respuesta && REC_TIPOS.has(c.tipo)).sort((a, b) => String(a.at).localeCompare(String(b.at))).forEach(c => {
     const asig = laboral(ymd(new Date(new Date(String(c.at).slice(0, 10) + "T12:00:00").getTime() + 864e5)));
     if (asig > hoy) return;
-    const cat = COM_CAT[c.tipo] || "mensaje";
-    out.push({ key:`rec:${c.id}`, asig, acc:c.acc, fixedOwner:c.owner || null, grupo:"Recordatorios", tipo:"rec", contactoId:c.id, a:{ empresa:c.empresa, email:c.email, tel:c.tel ? fmtTelRaw(c.tel) : "", wa:c.tel },
-      head:`¿Te contestó <b>${esc(c.empresa || c.email || "el cliente")}</b> respecto a tu mensaje de ${esc(cat.toLowerCase())}?`,
-      lines:[`Le escribiste el ${esc(fmtShort(String(c.at).slice(0, 10)))}, ${esc(String(c.at).slice(11, 16))}${c.intento > 1 ? ` · intento ${c.intento} de ${MAX_INTENTOS}` : ""}`] });
+    const k = c.tel || c.acc || String(c.email || "").toLowerCase() || c.id;
+    const g = porContacto.get(k) || { cs:[], asig };
+    g.cs.push(c); if (asig < g.asig) g.asig = asig; porContacto.set(k, g);
+  });
+  porContacto.forEach(({ cs, asig }) => {
+    const c = cs[cs.length - 1], c0 = cs[0];
+    const cats = [...new Set(cs.map(x => (COM_CAT[x.tipo] || "mensaje").toLowerCase()))];
+    const catTxt = cats.length > 1 ? cats.slice(0, -1).join(", ") + " y " + cats[cats.length - 1] : cats[0];
+    out.push({ key:`rec:${c0.id}`, asig, acc:c.acc, fixedOwner:c.owner || null, grupo:"Recordatorios", tipo:"rec", contactoId:cs.map(x => x.id).join(","), a:{ empresa:c.empresa, email:c.email, tel:c.tel ? fmtTelRaw(c.tel) : "", wa:c.tel },
+      head:`¿Te contestó <b>${esc(c.empresa || c.email || "el cliente")}</b> respecto a ${cs.length > 1 ? "tus mensajes" : "tu mensaje"} de ${esc(catTxt)}?`,
+      lines:cs.map(x => `Le escribiste el ${esc(fmtShort(String(x.at).slice(0, 10)))}, ${esc(String(x.at).slice(11, 16))} · ${esc((COM_CAT[x.tipo] || "mensaje").toLowerCase())}${x.intento > 1 ? ` · intento ${x.intento} de ${MAX_INTENTOS}` : ""}`) });
   });
   // 2) reintentos: si no contestó, se vuelve a asignar la misma tarea (máximo 3 mensajes en 3 días distintos)
   const ultimos = {}; lista.forEach(c => { if (!ultimos[c.chain] || c.intento > ultimos[c.chain].intento) ultimos[c.chain] = c; });
