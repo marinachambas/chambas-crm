@@ -3219,6 +3219,7 @@ function pickCuenta() {
 }
 let todoDocs = {}, todoFilter = "all", todoGrupo = "Cuentas $2,500";
 const TODO_MACROS = [
+  ["Asignadas", ["Asignadas"]],
   ["Vacantes", ["Cuentas $2,500", "Sin postulaciones", "Decisión de pauta", "Retro candidatos", "Contrataciones"]],
   ["Revenue", ["Cancelaciones", "Pagos fallidos", "Upsells", "Reactivaciones"]],
   ["Atención a cliente", ["Seguimiento", "Recordatorios", "Reintentos"]],
@@ -3624,6 +3625,19 @@ function todoTasks() {
         `<span class="muted">Le mandamos el ${esc(fechaHora(x.sentAt))} (${esc(x.template)}): “${esc(String(x.content || "").slice(0, 220))}${String(x.content || "").length > 220 ? "…" : ""}”</span>`] });
   });
   ultSegBase = tasks.filter(t => t.soloCsv);
+  // tareas asignadas a mano (vista #tareas)
+  Object.entries(manTareas).forEach(([id, m]) => {
+    if (!m || !m.owner || !m.texto) return;
+    const diaria = m.tipo === "diaria";
+    if (diaria) { if (!esDiaHab(hoy) || String(m.creada || "").slice(0, 10) > hoy || (m.hasta && m.hasta < hoy)) return; }
+    else if (laboral(m.fecha || hoy) > hoy) return;
+    const em = String(m.cliente || "").trim().toLowerCase();
+    const rv = em ? raw.find(x => String(x.email || "").toLowerCase() === em) : null;
+    const a = em ? { empresa:(rv && rv.empresa) || em, email:em, tel:(rv && rv.tel) || "", wa:(rv && rv.wa) || "" } : { empresa:"", email:"", tel:"", wa:"" };
+    tasks.push({ key:diaria ? `man:${id}:${hoy}` : `man:${id}`, acc:(rv && rv.acc) || null, grupo:"Asignadas", tipo:"manual", fixedOwner:m.owner, asig:diaria ? hoy : laboral(m.fecha || hoy), a, peso:0,
+      head:`📌 ${esc(m.texto)}${em ? ` · <b>${esc(a.empresa)}</b>` : ""}`,
+      lines:[m.detalle ? esc(m.detalle) : "", `Asignada por ${esc(m.por || "Marina")} el ${esc(fmtShort(String(m.creada || "").slice(0, 10)))}${diaria ? " · se repite todos los días hábiles" : ""}`].filter(Boolean) });
+  });
   return tasks.filter(t => !t.soloCsv && !(todoDocs[t.key] && todoDocs[t.key].eliminada));
 }
 const TODO_TIPOS = {
@@ -3641,6 +3655,7 @@ const TODO_TIPOS = {
   contrato:{ titulo:"Confirmar contratación con el cliente", instr:"Candidatos que ayer marcaron que ya los contrataron (el lunes también los del fin de semana). Confirmar con el cliente si de verdad quedaron contratados. La lista completa está en Insights › Contratados." },
   upsell:{ titulo:"Ofrecer el paquete de $2,500", instr:"Clientes que pagan por vacante y: tienen una vacante con más de 40 postulados en sus primeros 10 días, o han publicado más de una vacante con nosotros y tienen una vacante con buen rendimiento (semáforo verde). Ofrecerles el paquete de 5 vacantes por $2,500." },
   pdec:{ titulo:"¿Pautar o no pautar?", instr:"Vacantes con suscripción vigente, publicadas hace más de 48 horas, con 18+ días por delante y bajo rendimiento (menos de 10 postulados, menos de 5 asistencias y 0 contratados) que además cumplen un criterio para pautar (cliente que puede comprar un paquete más grande o cliente importante; perfil técnico en CDMX/Edo Mex; ventas, seguridad o mesero en otras zonas) o a las que les falta información para decidir. No salen las que tienen filtros muy específicos o discriminatorios ni las de tiempo completo que pagan menos del salario mínimo. Si la quieres pautar, le llega a Marina en “Por pautar”." },
+  manual:{ titulo:"Tareas asignadas", instr:"Tareas que te asignó Marina. Márcalas como hechas cuando las termines (o con ❌ si no se hicieron a propósito)." },
   pack0:{ titulo:"Cuentas sin publicar vacante", instr:"Contactar para presionar a publicar: ayúdales a subir su primera vacante y recuérdales que tienen 5 créditos pagados." },
   vac0:{ titulo:"Vacantes sin postulados", instr:"Revisar la vacante: que el sueldo sea competitivo para el puesto y la zona, que el puesto esté bien clasificado, que la dirección sea correcta, que los filtros de la pre-entrevista no sean demasiado duros y que la descripción sea clara. Ajustarla (o pautarla) y avisarle al cliente qué se cambió." },
   cancel6:{ titulo:"Cancelaron su suscripción (últimos 3 días)", instr:"Mandar mensaje de seguimiento. Si cancelaron por falta de candidatos (pocos, no se presentaron, no contestaron o no cumplían el perfil) o por presupuesto: ofrecer 50% de descuento para volver a publicar y mayor difusión. Si ya la cubrieron: felicitarlos y dejar la puerta abierta. Revisa antes si ya hablaron con Kapso para no repetir. El botón de WhatsApp abre con el mensaje escrito." },
@@ -3667,6 +3682,7 @@ const reemplazoNuevo = o => o !== "Rodrigo" ? o : localToday() < F_AITANA ? "Ber
 const TIPOS_FACTURA = new Set(["fac_sol", "fac_emi", "fac_slack"]);
 const ownerOf = t => {
   const d = t.d;
+  if (t.tipo === "manual") return t.fixedOwner; // tareas asignadas a mano en #tareas: siempre con quien se asignó
   // Ilan salió de Growth: cualquier tarea que tuviera, o que estuviera apartada para él sin asignar, pasa a Aitana
   if (d && ((d.owner === "Ilan" && (creadaDe(d) || "") < F_V34) || (!d.owner && d.sinAsignar))) return "Aitana";
   // una tarea ya asignada se queda con quien la tiene: Aitana empieza en limpio, sin nada que haya dejado Rodrigo
@@ -5150,6 +5166,64 @@ function renderClientes() {
     <div class="foot">Clientes = cuentas con al menos una vacante pagada · invertido = suma de sus cobros en las pestañas mensuales de la hoja Revenue (si no aparece ahí, la suma de sus pagos en el sistema) · en ChambasAI = desde su primera vacante o pago</div>`;
 }
 
+// ---------- Asignar tareas a mano (vista oculta: abrir con #tareas al final del link) ----------
+let manTareas = {}, tarOn = location.hash === "#tareas";
+const MAN_PERSONAS = [["Rodrigo", "Rodrigo"], ["Berny", "Bernardo"], ["Moy", "Moy"], ["Aitana", "Aitana"], ["Ilan", "Ilan"]];
+const nomP = o => (MAN_PERSONAS.find(x => x[0] === o) || [o, o])[1];
+function estadoManual(id, m) {
+  const k = m.tipo === "diaria" ? `man:${id}:${localToday()}` : `man:${id}`;
+  const d = todoDocs[k];
+  if (d && d.done) return d.omitida ? `<span class="tag red">❌ No se hizo</span>` : `<span class="tag green">✓ Hecha ${esc(String(d.doneAt || "").slice(5, 16).replace("-", "/"))}</span>`;
+  if (m.tipo !== "diaria" && laboral(m.fecha || localToday()) > localToday()) return `<span class="tag gray">Programada</span>`;
+  return `<span class="tag yellow">Pendiente</span>`;
+}
+function renderTareasManual() {
+  const hoy = localToday();
+  const form = `<div class="ro-form" style="flex-direction:column;align-items:stretch">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <select id="man-owner" aria-label="Asignar a"><option value="">Asignar a…</option>${MAN_PERSONAS.map(([o, n]) => `<option value="${o}">${n}</option>`).join("")}</select>
+      <input id="man-txt" type="text" placeholder="¿Qué hay que hacer?" maxlength="300" style="flex:1 1 280px">
+    </div>
+    <textarea id="man-det" rows="2" maxlength="1000" placeholder="Detalle (opcional)" style="font:inherit;padding:8px;border:1px solid var(--line-strong);border-radius:8px"></textarea>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <input id="man-cli" type="email" placeholder="Correo del cliente (opcional)" style="flex:1 1 220px">
+      <select id="man-tipo" aria-label="Se repite"><option value="unica">Solo una vez</option><option value="diaria">Todos los días hábiles</option></select>
+      <input id="man-fecha" type="date" value="${hoy}" aria-label="Fecha">
+      <button class="btn-primary" data-mansave>Asignar</button>
+    </div>
+    <div class="small muted">Le aparece a esa persona en su To-do (pestaña Asignadas) el día que pongas; si pones el correo del cliente, la tarea trae sus botones de WhatsApp y Kapso.</div>
+  </div>`;
+  const ents = Object.entries(manTareas).filter(([, m]) => m && m.owner).sort((a, b) => String(b[1].creada).localeCompare(String(a[1].creada)));
+  const porP = MAN_PERSONAS.map(([o, n]) => {
+    const xs = ents.filter(([, m]) => m.owner === o); if (!xs.length) return "";
+    return `<details class="ro-box" open><summary><b>${n}</b> <span class="muted">· ${xs.length} ${xs.length === 1 ? "tarea" : "tareas"}</span></summary>
+      ${xs.map(([id, m]) => `<div class="todo-item"><div class="todo-body">
+        <div>📌 ${esc(m.texto)} ${estadoManual(id, m)}</div>
+        ${m.detalle ? `<div class="v-mail">${esc(m.detalle)}</div>` : ""}
+        <div class="v-mail">${m.cliente ? esc(m.cliente) + " · " : ""}${m.tipo === "diaria" ? "Todos los días hábiles" : "Para el " + esc(fmtShort(m.fecha || ""))} · asignada el ${esc(fmtShort(String(m.creada || "").slice(0, 10)))}</div>
+      </div><button class="end-btn" data-mandel="${esc(id)}" title="Borrar tarea">Borrar</button></div>`).join("")}
+    </details>`;
+  }).join("");
+  return `${form}${porP || `<div class="state"><b>Todavía no has asignado tareas</b>Escribe una arriba y elige a quién.</div>`}
+    <div class="foot">Vista privada (solo se abre con #tareas en el link) · las tareas de un día salen en el To-do de esa persona desde la fecha que elijas; las diarias salen cada día hábil hasta que las borres</div>`;
+}
+async function manGuardar() {
+  const v = id => ((document.getElementById(id) || {}).value || "").trim();
+  const owner = v("man-owner"), texto = v("man-txt"), tipo = v("man-tipo") || "unica", fecha = v("man-fecha") || localToday();
+  if (!owner) { toast("Elige a quién se la asignas"); return; }
+  if (!texto) { toast("Escribe la tarea"); return; }
+  if (!db) return;
+  const id = "m" + Date.now().toString(36);
+  const doc = { owner, texto:texto.slice(0, 300), detalle:v("man-det").slice(0, 1000), cliente:v("man-cli").toLowerCase(), tipo, creada:hoyMx(), por:"Marina", ...(tipo === "diaria" ? {} : { fecha }) };
+  manTareas = { ...manTareas, [id]:doc }; render();
+  try { await db.collection("man_tareas").doc(id).set(doc); toast(`Tarea asignada a ${nomP(owner)}`); }
+  catch (_) { const n = { ...manTareas }; delete n[id]; manTareas = n; render(); toast("No se guardó"); }
+}
+async function manBorrar(id) {
+  const prev = manTareas[id]; if (!prev || !confirm(`¿Borrar la tarea "${prev.texto}"?`)) return;
+  const n = { ...manTareas }; delete n[id]; manTareas = n; render();
+  try { await db.collection("man_tareas").doc(id).delete(); toast("Tarea borrada"); } catch (_) { manTareas = { ...manTareas, [id]:prev }; render(); toast("No se borró"); }
+}
 // ---------- Actividad del equipo (vista oculta: abrir con #actividad al final del link) ----------
 let actDia = "", actOn = location.hash === "#actividad";
 function renderActividad() {
@@ -5692,6 +5766,7 @@ function render() {
 }
 function renderInner() {
   if (typeof renderUpdated === "function" && autoRun) renderUpdated();
+  if (tarOn) { $("seg").innerHTML = `<button aria-pressed="true">Asignar tareas</button><button data-actsalir>← Salir</button>`; $("content").innerHTML = renderTareasManual(); return; }
   if (actOn) { $("seg").innerHTML = `<button aria-pressed="true">Actividad del equipo</button><button data-actsalir>← Salir</button>`; $("content").innerHTML = renderActividad(); return; }
   const all = rows();
   if (section === "pauta" && filterId === "notpaid") filterId = "all";
@@ -5963,6 +6038,7 @@ async function initDb() {
   db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; render(); }, () => {});
   db.collection("renov_fecha").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); renovFechas = n; render(); }, () => {});
   db.collection("ro_2500").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); ro2500 = n; render(); }, () => {});
+  db.collection("man_tareas").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); manTareas = n; render(); }, () => {});
   db.collection("ro_tareas").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); roTareas = n; render(); }, () => {});
   db.collection("ro_done").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); roDone = n; render(); }, () => {});
   db.collection("pronostico").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); pronSnaps = n; render(); }, () => {});
@@ -5993,7 +6069,7 @@ document.addEventListener("click", e => {
   if (t.closest("[data-close]") || t === $("scrim")) { closePanel(); return; }
   const sal_ = t.closest("[data-actsalir]");
   const sc = t.closest("[data-section]");
-  if (sal_ || (sc && actOn)) { actOn = false; try { history.replaceState(null, "", location.pathname + location.search); } catch (_) {} }
+  if (sal_ || (sc && (actOn || tarOn))) { actOn = false; tarOn = false; try { history.replaceState(null, "", location.pathname + location.search); } catch (_) {} }
   if (sal_) { render(); return; }
   if (sc) { section = sc.dataset.section; render(); return; }
   const cn = t.closest("[data-cal]"); if (cn) { const [y, m] = calMonth.split("-").map(Number); const a = cn.dataset.cal; if (a === "today") calMonth = localToday().slice(0, 7); else { const d = new Date(y, m - 1 + (a === "next" ? 1 : -1), 1); calMonth = ymd(d).slice(0, 7); } render(); return; }
@@ -6010,6 +6086,8 @@ document.addEventListener("click", e => {
   if (t.closest("[data-sheetretry]")) { loadSheet(true); return; }
   if (t.closest("[data-renovmretry]")) { loadRenovM(true); return; }
   if (t.closest("[data-packretry]")) { loadPack(true); return; }
+  if (t.closest("[data-mansave]")) { manGuardar(); return; }
+  { const md = t.closest("[data-mandel]"); if (md) { manBorrar(md.dataset.mandel); return; } }
   { const om = t.closest("[data-todoomit]"); if (om) { todoToggle(om.dataset.todoomit, true, true); return; } }
   if (t.closest("[data-reasigcsv]")) { const inp = $("reasig-file"); if (inp) inp.click(); return; }
   if (t.closest("[data-cohretry]")) { loadCoh(true); return; }
@@ -6115,7 +6193,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") { if (popEl)
 setInterval(renderUpdated, 60000);
 // #tickets-soporte: revisar el canal cada 10 minutos mientras la página está abierta
 setInterval(() => { if (mcp && slkTkState !== "loading") loadSlackTickets(true); if (mcp && vbState !== "loading") loadVambe(true); if (mcp && segRespState !== "loading") loadSegResp(true); }, 10 * 60 * 1000);
-window.addEventListener("hashchange", () => { actOn = location.hash === "#actividad"; render(); });
+window.addEventListener("hashchange", () => { actOn = location.hash === "#actividad"; tarOn = location.hash === "#tareas"; render(); });
 document.addEventListener("change", e => {
   if (e.target && e.target.id === "reasig-file") { const f = e.target.files && e.target.files[0]; e.target.value = ""; reasignarDesdeCsv(f); return; }
   const rvf = e.target && e.target.dataset && e.target.dataset.renovfecha;
