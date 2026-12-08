@@ -1290,7 +1290,7 @@ let cancels = [], cancelByPay = {}, cancelByEmail = {}, cancelState = "idle", ca
 // carga todo lo que necesita el To-do (también se usa en segundo plano para las alertas de Slack)
 function cargarTodo() {
   if (segRespState === "idle" && kapsoState !== "loading") loadSegResp();
-  if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals();
+  if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPautaInfo(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals();
 }
 // ---------- Alertas del To-do en Slack (canal configurado en Vercel: SLACK_TODO_CHANNEL) ----------
 // · Resumen de lunes a viernes a las 8 am (una sola vez) para cada persona: todas sus tareas asignadas de hoy, por tipo
@@ -2734,6 +2734,119 @@ function descargarSegCsv(sub) {
   toast(`Descargado: ${nums.length} ${typeof nums[0] === "object" ? (nums.length === 1 ? "vacante" : "vacantes") : (nums.length === 1 ? "número" : "números")}`);
 }
 const TODO_SUBTABS = { "Seguimiento":[["seg8", "Seguimiento 8 días"], ["seg15", "Seguimiento 15 días"]] };
+
+// ---------- Criterios de pauta (Marina, 8 dic) ----------
+// NO pautar: filtros muy específicos o discriminatorios, o paga menos del salario mínimo siendo de tiempo completo.
+// SÍ pautar: cliente con posibilidad de paquete más grande, cliente importante, o perfil técnico en CDMX/Edo Mex, o puesto no especializado (ventas, seguridad, mesero) fuera de CDMX/Edo Mex.
+// Si falta información para decidir → Decisión de pauta (la persona decide). Si la información está completa y no cumple ningún “sí” → no se sugiere.
+const SM_ZLFN = 13409.80, SM_RESTO = 9582.47; // salario mínimo mensual 2026
+const ZLFN_MUN = { "Sonora":["agua prieta","altar","caborca","cananea","plutarco elías calles","plutarco elias calles","naco","nogales","puerto peñasco","puerto penasco","san luis río colorado","san luis rio colorado","santa cruz","sáric","saric"],
+  "Chihuahua":["ascensión","ascension","coyame","guadalupe","janos","juárez","juarez","manuel benavides","ojinaga","práxedis","praxedis"],
+  "Coahuila":["acuña","acuna","guerrero","hidalgo","jiménez","jimenez","nava","ocampo","piedras negras","zaragoza"],
+  "Nuevo León":["anáhuac","anahuac"],
+  "Tamaulipas":["camargo","guerrero","díaz ordaz","diaz ordaz","matamoros","mier","miguel alemán","miguel aleman","nuevo laredo","reynosa","río bravo","rio bravo","valle hermoso"] };
+const EDO_LARGO = { "Son.":"Sonora", "Chih.":"Chihuahua", "Coah.":"Coahuila", "N.L.":"Nuevo León", "Tamps.":"Tamaulipas", "B.C.":"Baja California" };
+function zonaSalario(dir) {
+  const p = String(dir || "").split(",").map(x => x.trim()); if (p.length < 2) return null;
+  const est0 = p[p.length - 2].replace(/^\d{5}\s*/, ""), est = EDO_LARGO[est0] || ST[est0] || est0;
+  if (/^baja california$/i.test(est) || est0 === "B.C.") return "ZLFN";
+  const muns = ZLFN_MUN[est] || ZLFN_MUN[Object.keys(ZLFN_MUN).find(k => k.toLowerCase() === String(est).toLowerCase())];
+  if (!muns) return "resto";
+  const ciudad = (p[p.length - 3] || "").replace(/^\d{5}\s*/, "").toLowerCase();
+  return muns.some(m => ciudad.includes(m)) ? "ZLFN" : "resto";
+}
+const RE_TECNICO = /t[eé]cnic|mec[aá]nic|electric|electr[oó]nic|soldador|tornero|\bcnc\b|ingenier|programador|desarrollador|sistemas|redes|cableado|mantenimiento|carrocer|pintor automotriz|hojalater|radiolog|dentist|m[eé]dic|enfermer|contador|contable|arquitect|operador de (maquinaria|montacarg|gr[uú]a|torno)|montacarg|quinta rueda|tr[aá]iler|plomer|refrigeraci|aire acondicionado|instrumentista|laboratori|qu[ií]mic|farmac[eé]ut|chef\b|dise[ñn]ador|analista/i;
+const RE_NO_ESPEC = /ventas|vendedor|asesor (de ventas|comercial|inmobiliari)|agente (de ventas|inmobiliari|de bienes)|bienes ra[ií]ces|inmobiliari|seguridad|guardia|vigilan|custodi|meser/i;
+const RE_DISCR = [
+  [/portugu[eé]s|alem[aá]n|japon[eé]s|mandar[ií]n|\bchino\b|italiano|coreano|\bruso\b/i, "pide un idioma muy específico"],
+  [/hijos|embaraz/i, "filtra por hijos o embarazo"],
+  [/estado civil|\bsolter[oa]s?\b|\bcasad[oa]s?\b/i, "filtra por estado civil"],
+  [/\b(solo|s[oó]lo|[uú]nicamente|exclusivamente)\s+(hombres|mujeres|varones|caballeros|damas|sexo)|\bno\s+(mujeres|hombres)\b|sexo\s*:?\s*(masculino|femenino|hombre|mujer)|g[eé]nero\s*:?\s*(masculino|femenino)/i, "filtra por sexo"],
+  [/complexi[oó]n|estatura|\btez\b|apariencia f[ií]sica/i, "filtra por apariencia física"],
+  [/\b(edad|entre)\s*(de\s*)?\d{2}\s*(a|y|-)\s*\d{2}\s*a[ñn]os|\b\d{2}\s*a\s*\d{2}\s*a[ñn]os|(m[aá]ximo|menor(es)? de|no mayor(es)? de)\s*\d{2}\s*a[ñn]os/i, "filtra por edad"],
+];
+function preFiltrosDiscr(cfg) {
+  let qs = cfg; if (typeof qs === "string") { try { qs = JSON.parse(qs); } catch (_) { qs = []; } }
+  const out = [];
+  (Array.isArray(qs) ? qs : []).forEach(q => {
+    const txt = `${q.question || ""} ${(q.options || []).map(o => o.value).join(" ")}`;
+    const restr = (q.options || []).some(o => o.is_restrictive);
+    if (!restr) return;
+    if (/experiencia/i.test(q.question || "")) return;
+    // edad: cuenta si la pregunta es de edad y filtra con un número distinto a 18 (pedir mayoría de edad sí se vale)
+    const restrTxt = (q.options || []).filter(o => o.is_restrictive).map(o => o.value).join(" ");
+    if (/edad|\d{2}\s*a[ñn]os\?/i.test(q.question || "")) {
+      const nums = `${q.question} ${restrTxt}`.match(/\b\d{2}\b/g) || [];
+      if (nums.some(n => n !== "18")) out.push("filtro de pre-entrevista por edad");
+    }
+    RE_DISCR.forEach(([re, m]) => { if (m !== "filtra por edad" && re.test(txt)) out.push("filtro de pre-entrevista: " + m); });
+  });
+  return out;
+}
+function salarioMinimoInfo(i) {
+  const m = Number(i.m); const f = String(i.f || "").toLowerCase();
+  if (!m) return null;
+  const zona = zonaSalario(i.dir); if (!zona) return null;
+  const mes = zona === "ZLFN" ? SM_ZLFN : SM_RESTO, dia = mes / 30.4;
+  const minF = /mensual/.test(f) ? mes : /quincen/.test(f) ? dia * 15.2 : /catorcen/.test(f) ? dia * 14 : /seman/.test(f) ? dia * 7 : /d[ií]a/.test(f) ? dia : /anual/.test(f) ? mes * 12 : null;
+  if (minF == null) return null;
+  return { bajo:m < minF - 0.5, zona, m, f, minMes:mes };
+}
+let pautaInfo = {}, pautaInfoKey = "", pautaInfoState = "idle";
+async function loadPautaInfo() {
+  if (!mcp || !raw.length) return;
+  const ids = [...new Set(raw.filter(r => r.jobType !== "ai_work" && r.dias != null && r.dias >= 18 && r.post < 10).map(r => r.id)
+    .concat(Object.keys(pautaReq || {})))].filter(x => UUID_RE.test(x)).sort();
+  const key = ids.join(",");
+  if (!ids.length) { pautaInfoState = "ok"; return; }
+  if (key === pautaInfoKey) return;
+  pautaInfoKey = key; pautaInfoState = "loading";
+  const q = `SELECT v.id::text id, v.formatted_address dir, vs.sueldo_monto m, vs.sueldo_frecuencia f, vs.sueldo_calificador q, vs.horas_por_dia h,
+  COALESCE(vs.requisitos::text,'') req, COALESCE(vs.notas_adicionales,'') notas, LEFT(COALESCE(v.description,''), 2500) descr, v.pre_interview_config::text pre, COALESCE(vs.title, v.name) titulo
+FROM vacancy v LEFT JOIN vacancy_structured vs ON vs.vacancy_id = v.id::text WHERE v.id IN (${ids.map(x => `'${x}'::uuid`).join(",")})`;
+  try {
+    const res = await mcp.callTool(SERVER, TOOL, { query:q, max_rows:3000 }, { cache:{ staleTime:30 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
+    let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
+    if (Array.isArray(p)) { const n = {}; p.forEach(x => { n[x.id] = x; }); pautaInfo = n; pautaInfoState = "ok"; render(); }
+    else { pautaInfoKey = ""; pautaInfoState = "error"; }
+  } catch (_) { pautaInfoKey = ""; pautaInfoState = "error"; }
+}
+// devuelve { dec:"no" | "si" | "duda" | "nada", motivos:[...] }
+function evalPauta(r) {
+  const i = pautaInfo[r.id]; if (!i) return { dec:"duda", motivos:["no se pudo leer el detalle de la vacante"] };
+  const no = [];
+  const texto = `${i.req} ${i.notas}`; // requisitos y notas (no la descripción completa: ahí vienen prestaciones como "seguro para tus hijos")
+  RE_DISCR.forEach(([re, m]) => { if (re.test(texto)) no.push(m); });
+  no.push(...preFiltrosDiscr(i.pre));
+  const medio = /medio (tiempo|turno)|part[- ]?time|fines? de semana|por horas/i.test(`${i.titulo} ${r.vacante} ${i.req} ${i.notas}`) || (Number(i.h) && Number(i.h) < 6);
+  const sm = salarioMinimoInfo(i);
+  if (sm && sm.bajo && !medio) no.push(`paga ${money(sm.m)} ${sm.f} (menos del salario mínimo ${sm.zona === "ZLFN" ? "de la zona fronteriza" : ""} de ${money(sm.minMes)} al mes) siendo de tiempo completo`.replace("  ", " "));
+  if (no.length) return { dec:"no", motivos:[...new Set(no)] };
+  // ¿falta información para decidir?
+  const falta = [];
+  if (!Number(i.m) && !r.sueldo) falta.push("no tiene sueldo");
+  else if (!sm && Number(i.m)) falta.push("sueldo en una frecuencia que no se puede comparar con el mínimo");
+  if (!r.estado || r.estado === "—") falta.push("no tiene ubicación");
+  if (!r.puesto) falta.push("no tiene tipo de puesto");
+  // sí pautar
+  const si = [];
+  const conPack = packRows.some(a => a.acc === r.acc && (a.status === "active" || a.status === "past_due"));
+  const activas = raw.filter(x => x.acc === r.acc).length, hist = histVacs[r.acc] || 0;
+  const mr = mesesRenovando(r.email) || 0;
+  const pagos = (sheetVentasAll || []).filter(v => v.cliente.toLowerCase() === String(r.email || "").toLowerCase()).map(v => v.d).sort();
+  const mesesCliente = pagos.length ? Math.floor((new Date(localToday() + "T12:00:00") - new Date(pagos[0] + "T12:00:00")) / (30.4 * 864e5)) : 0;
+  if (!conPack && hist >= 2) si.push(`puede comprar un paquete más grande (ha publicado ${hist} vacantes pagando por vacante)`);
+  if (conPack) si.push("tiene paquete de $2,500");
+  if (activas >= 2) si.push(`tiene ${activas} vacantes activas en la cuenta`);
+  if (mr >= 3 || mesesCliente >= 6) si.push(mr >= 3 ? `lleva ${mr} meses renovando` : `es cliente desde hace ${mesesCliente} meses`);
+  const cdmx = r.estado === "CDMX" || r.estado === "Estado de México";
+  const pt = `${r.puesto} ${r.vacante}`;
+  if (cdmx && RE_TECNICO.test(pt)) si.push("perfil técnico/especializado en CDMX/Edo Mex");
+  if (!cdmx && r.estado && r.estado !== "—" && RE_NO_ESPEC.test(pt)) si.push(`puesto no especializado que mantiene la oferta en ${r.estado}`);
+  if (si.length) return { dec:"si", motivos:si, falta };
+  if (falta.length) return { dec:"duda", motivos:falta };
+  return { dec:"nada", motivos:[] };
+}
 function pautaCandidatas() {
   return raw.filter(r => r.jobType !== "ai_work" && r.dias != null && r.dias >= 18 && (30 - r.dias) > 2 && r.post < 10 && r.asist < 5 && r.contr === 0
     && !cancelOf(r) && !(pautaDocs[r.id] && pautaDocs[r.id].status === "Pautada") && !pautaReq[r.id]
@@ -2996,6 +3109,7 @@ function renderPorPautar() {
       <div class="todo-body">
         <div><b>${esc(d.puesto)}</b> · ${esc(r.empresa)}${d.urgente ? ' <span class="tag red">Urgente</span>' : ""}</div>
         <div class="v-mail">${emo(r.puesto)} ${esc(d.categoria || "Sin tipo de puesto")} · ${esc(r.estado)}</div>
+        ${pautaInfoState === "ok" ? (() => { const ev = evalPauta(r); return ev.dec === "no" ? `<div class="v-mail"><span class="tag red">⚠️ No cumple los criterios para pautar</span> ${esc(ev.motivos.join(" · "))}</div>` : ev.dec === "si" ? `<div class="v-mail"><span class="tag green">✅ Cumple</span> ${esc(ev.motivos.join(" · "))}</div>` : ""; })() : ""}
         <div class="pf">
           ${fila("Correo de la cuenta", `${esc(r.email)}${r.tel ? " · " + esc(r.tel) : ""}`)}
           ${fila("Link de postulación", d.link ? `<a href="${esc(d.link)}" target="_blank" rel="noopener">${esc(d.link)}</a> · <button class="linkbtn small" data-copylink="${esc(d.link)}">Copiar</button>` : "")}
@@ -3224,11 +3338,15 @@ function todoTasks() {
       msg:o => `Hola, soy ${o} de Chambas 👋 Vi que cancelaste tu plan de 5 vacantes. ¿Todo bien? Nos ayudaría mucho saber cómo te fue y si hay algo en lo que te podamos apoyar. Tus créditos siguen activos hasta el ${fmtShort(c.fin || "")}.` });
   });
   // 7) Decisión de pauta: vacantes con suscripción vigente, 20+ días por delante y bajo rendimiento
-  pautaCandidatas().forEach(r => {
+  if (pautaInfoState === "ok") pautaCandidatas().forEach(r => {
+    const ev = evalPauta(r);
+    if (ev.dec === "no" || ev.dec === "nada") return;
     tasks.push({ key:`pdec:${r.id}:${r.vence}`, acc:r.acc, grupo:"Decisión de pauta", tipo:"pdec", a:{ empresa:r.empresa, email:r.email, tel:r.tel, wa:r.wa }, peso:-r.post, vid:r.id,
       head:`¿Pautar <b>${esc(r.vacante)}</b>? · ${esc(r.empresa)}`,
       lines:[`${emo(r.puesto)} ${esc(r.puesto || "Sin tipo de puesto")} · ${esc(r.estado)} · ${esc(r.sueldo || "sin sueldo")}`,
-        `<b>${r.post}</b> postulados · <b>${r.real}</b> reales · <b>${r.asist}</b> asistencias · <b>${r.contr}</b> contratados · le quedan <b>${r.dias}</b> días`] });
+        `<b>${r.post}</b> postulados · <b>${r.real}</b> reales · <b>${r.asist}</b> asistencias · <b>${r.contr}</b> contratados · le quedan <b>${r.dias}</b> días`,
+        ev.dec === "si" ? `<span class="tag green">✅ Sugerencia: pautar</span> ${esc(ev.motivos.join(" · "))}${ev.falta && ev.falta.length ? ` <span class="muted">(ojo: ${esc(ev.falta.join(", "))})</span>` : ""}`
+          : `<span class="tag yellow">🤔 Decide tú: información incompleta</span> ${esc(ev.motivos.join(" · "))}`] });
   });
   // 8) Facturas: pedir datos fiscales y emitir (de la sección Facturas)
   if (riskRows.length) factItems().forEach(x => {
@@ -3521,7 +3639,7 @@ const TODO_TIPOS = {
   reint:{ titulo:"Volver a escribir", instr:"Estos clientes no contestaron tu mensaje anterior. Escríbeles otra vez y marca la tarea como hecha; al día siguiente te va a llegar el recordatorio de si contestaron." },
   contrato:{ titulo:"Confirmar contratación con el cliente", instr:"Candidatos que ayer marcaron que ya los contrataron (el lunes también los del fin de semana). Confirmar con el cliente si de verdad quedaron contratados. La lista completa está en Insights › Contratados." },
   upsell:{ titulo:"Ofrecer el paquete de $2,500", instr:"Clientes que pagan por vacante y: tienen una vacante con más de 40 postulados en sus primeros 10 días, o han publicado más de una vacante con nosotros y tienen una vacante con buen rendimiento (semáforo verde). Ofrecerles el paquete de 5 vacantes por $2,500." },
-  pdec:{ titulo:"¿Pautar o no pautar?", instr:"Vacantes con suscripción vigente, publicadas hace más de 48 horas, con 18+ días por delante y bajo rendimiento (menos de 10 postulados, menos de 5 asistencias y 0 contratados). Revisa la vacante y decide: si la quieres pautar, le llega a Marina en “Por pautar”." },
+  pdec:{ titulo:"¿Pautar o no pautar?", instr:"Vacantes con suscripción vigente, publicadas hace más de 48 horas, con 18+ días por delante y bajo rendimiento (menos de 10 postulados, menos de 5 asistencias y 0 contratados) que además cumplen un criterio para pautar (cliente que puede comprar un paquete más grande o cliente importante; perfil técnico en CDMX/Edo Mex; ventas, seguridad o mesero en otras zonas) o a las que les falta información para decidir. No salen las que tienen filtros muy específicos o discriminatorios ni las de tiempo completo que pagan menos del salario mínimo. Si la quieres pautar, le llega a Marina en “Por pautar”." },
   pack0:{ titulo:"Cuentas sin publicar vacante", instr:"Contactar para presionar a publicar: ayúdales a subir su primera vacante y recuérdales que tienen 5 créditos pagados." },
   vac0:{ titulo:"Vacantes sin postulados", instr:"Revisar la vacante: que el sueldo sea competitivo para el puesto y la zona, que el puesto esté bien clasificado, que la dirección sea correcta, que los filtros de la pre-entrevista no sean demasiado duros y que la descripción sea clara. Ajustarla (o pautarla) y avisarle al cliente qué se cambió." },
   cancel6:{ titulo:"Cancelaron su suscripción (últimos 3 días)", instr:"Mandar mensaje de seguimiento. Si cancelaron por falta de candidatos (pocos, no se presentaron, no contestaron o no cumplían el perfil) o por presupuesto: ofrecer 50% de descuento para volver a publicar y mayor difusión. Si ya la cubrieron: felicitarlos y dejar la puerta abierta. Revisa antes si ya hablaron con Kapso para no repetir. El botón de WhatsApp abre con el mensaje escrito." },
