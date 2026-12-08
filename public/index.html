@@ -2589,7 +2589,8 @@ async function loadSegResp(fresh = false) {
   } catch (e) { segRespState = "error"; segRespErr = (e && (e.code || e.message)) || "error"; }
   render();
 }
-// ---------- CSV del día (lunes a viernes, se arma una vez a las 7 am con las vacantes que cumplen 8 y 15 días ese día) ----------
+// ---------- CSV del día (lunes a viernes): UNA sola base por sección por día = las vacantes cuyo día 8 / 15 cae en la fecha de hoy (00:00–23:59, hora de México).
+// Se guarda una vez (escritura atómica) y nunca se vuelve a armar ni a sobrescribir ese día ----------
 let segSnap = null, segSnapDia = "", segSnapCargando = false;
 async function cargarSegSnap() {
   const hoy = localToday();
@@ -2610,7 +2611,14 @@ async function armarSegSnap() {
   // las que cumplen exactamente 8 / 15 días hoy (el lunes también las que cumplieron el sábado y domingo)
   const toca = (t, n) => t.segDia === n || (lunes && t.segDia > n && t.segDia <= n + 2);
   const doc = { at:hoyMx(), seg8:ultSegBase.filter(t => t.tipo === "seg8" && toca(t, 8)).map(fila).filter(x => x.telefono), seg15:ultSegBase.filter(t => t.tipo === "seg15" && toca(t, 15)).map(fila).filter(x => x.telefono) };
-  try { const sn = await db.collection("seg_csv").doc(hoy).get(); if (sn.exists) { segSnap = sn.data(); return; } await db.collection("seg_csv").doc(hoy).set(doc); segSnap = doc; segSnapDia = hoy; } catch (_) {}
+  // UN solo CSV por sección por día: el primero que lo arma lo "reclama" (escritura atómica); si ya existía, se usa el que ya estaba y nunca se sobrescribe
+  try {
+    const ref = db.collection("seg_csv").doc(hoy);
+    const sn = await ref.get(); if (sn.exists) { segSnap = sn.data(); segSnapDia = hoy; return; }
+    const ok = await ref.claim(doc);
+    if (ok) segSnap = doc; else { const s2 = await ref.get(); segSnap = s2.exists ? s2.data() : null; }
+    segSnapDia = hoy;
+  } catch (_) {}
 }
 // lista de clientes a contactar hoy (los que todavía no se marcan como "Ya envié el template"); al marcarlo desaparece y quedan solo las respuestas
 function segListaClientes(filas, sub) {
@@ -3293,7 +3301,9 @@ function todoTasks() {
   raw.forEach(r => {
     if (r.jobType === "ai_work" || r.dias == null) return;
     if (noContactar[r.acc] || /@chambas\.ai$/i.test(r.email || "")) return;
-    const dia = 30 - r.dias;
+    // día de la vacante por FECHA de calendario (hora de México), no por horas restantes: una vacante cumple 8 días en un solo día (00:00–23:59),
+    // así que la lista de hoy es la misma sin importar a qué hora se arme. Inicio del periodo = vence − 30 días.
+    const dia = r.vence ? 30 - Math.round((new Date(r.vence + "T12:00:00") - new Date(hoy + "T12:00:00")) / 864e5) : 30 - r.dias;
     const a = { empresa:r.empresa, email:r.email, tel:r.tel, wa:r.wa };
     if (dia >= 8 && dia <= 10 + extraFinde) tasks.push({ key:`seg8:${r.id}:${r.vence}`, acc:r.acc, grupo:"Seguimiento", tipo:"seg8", a, peso:dia, vac:r, soloCsv:true, segDia:dia,
       head:`Seguimiento a <b>${esc(r.empresa)}</b> · ${esc(r.vacante)}`,
