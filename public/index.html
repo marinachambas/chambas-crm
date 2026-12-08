@@ -4567,7 +4567,10 @@ function renderTodo(mode = "hoy") {
   const q = query.trim().toLowerCase();
   const hoyD = localToday();
   const rango = mode === "ayer" ? [habilesAntes(hoyD, 1)[0] || sumaDias(hoyD, -1), habilesAntes(hoyD, 1)[0] || sumaDias(hoyD, -1)] : mode === "semana" ? semanaSabVie(hoyD) : null;
-  const base = (rango ? tareasRango(rango[0], rango[1]) : mode === "atr" ? todoAtrasadas() : tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && !t.d.done && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoyD))).filter(t => (t.d && t.d.done) || !(diaTarea(t) > hoyD))).filter(t => (t.d && t.d.done) || visibleHoy(t));
+  // Ayer / Esta semana = las mismas tareas que Pendientes (y las de hoy sin hacer), filtradas por el día que le tocaban
+  const rangoBase = () => todoAtrasadas().concat(tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && t.d.done) && diaTarea(t) === hoyD))
+    .map(t => ({ ...t, diaR:t.d ? creadaDe(t.d) : diaTarea(t) })).filter(t => t.diaR >= rango[0] && t.diaR <= rango[1]);
+  const base = (rango ? rangoBase() : mode === "atr" ? todoAtrasadas() : tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && !t.d.done && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoyD))).filter(t => (t.d && t.d.done) || !(diaTarea(t) > hoyD))).filter(t => (t.d && t.d.done) || visibleHoy(t));
   const withDoc = base.filter(t => !q || `${t.a.empresa} ${t.a.email}`.toLowerCase().includes(q));
   const open = withDoc.filter(t => !(t.d && t.d.done));
   const done = mode === "atr" ? [] : withDoc.filter(t => t.d && t.d.done);
@@ -4575,12 +4578,14 @@ function renderTodo(mode = "hoy") {
   // la sección Vambe solo aparece en el To-do de Moy
   const soloMoy = t => t.tipo !== "vambe" || todoFilter === "Moy";
   // Ayer / Esta semana: se ven todas (hechas y sin hacer); “Sin hacer” y “Hechas” filtran
-  const show = rango ? (todoFilter === "done" ? done : todoFilter === "open" ? open : withDoc.filter(t => todoFilter === "all" || t.owner === todoFilter)).filter(soloMoy)
+  if (rango && (todoFilter === "done" || todoFilter === "open")) todoFilter = "all";
+  // Ayer / Esta semana: solo lo que sigue sin hacer
+  const show = rango ? open.filter(t => (todoFilter === "all" || t.owner === todoFilter) && soloMoy(t))
     : todoFilter === "done" ? done.filter(soloMoy) : open.filter(t => (todoFilter === "all" || t.owner === todoFilter) && soloMoy(t));
   const cntO = o => open.filter(t => t.owner === o && (t.tipo !== "vambe" || o === "Moy")).length;
   if (mode === "atr" && todoFilter === "done") todoFilter = "all";
   if (!rango && todoFilter === "open") todoFilter = "all";
-  const chips = (rango ? [["all", "Todas", withDoc.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, withDoc.filter(t => t.owner === o && (t.tipo !== "vambe" || o === "Moy")).length]), ["open", "Sin hacer", open.filter(t => t.tipo !== "vambe").length], ["done", "Hechas", done.length]]
+  const chips = (rango ? [["all", "Pendientes", open.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, cntO(o)])]
     : [["all", mode === "atr" ? "Pendientes" : "Pendientes", open.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, o === "Rodrigo" && mode !== "atr" ? roPendientes() : cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])])
     .map(([id, l, n]) => `<button class="rchip${todoFilter === id ? " on" : ""}" data-todof="${esc(id)}">${OWNER_COLOR[id] ? `<span class="dot ${OWNER_COLOR[id]}"></span>` : ""}${l} <b>${n}</b></button>`).join("");
   // al elegir a una persona, solo se ven las pestañas donde tiene tareas
@@ -4626,8 +4631,7 @@ function renderTodo(mode = "hoy") {
         <div>${t.head || `Contactar a <b>${esc(a.empresa || a.email)}</b>`}${isDone && d.omitida ? ` <span class="tag red">❌ No se hizo (intencional)</span>` : ""}</div>
         <div class="v-mail">${esc(a.email)}${a.tel ? " · " + esc(a.tel) : ""}</div>
         ${(t.lines || []).map(l => `<div class="v-mail">${l}</div>`).join("")}
-        ${rango && mode === "semana" && t.diaR ? `<div class="small" style="margin-top:3px"><span class="tag gray">${esc(fechaLarga(t.diaR))}</span>${!(d && d.done) && t.diaR < hoyD ? ' <span class="tag orange">sin hacer</span>' : ""}</div>` : ""}
-        ${rango && mode === "ayer" && !(d && d.done) ? `<div class="small" style="margin-top:3px"><span class="tag orange">sin hacer</span></div>` : ""}
+        ${rango && mode === "semana" && t.diaR ? `<div class="small" style="margin-top:3px"><span class="tag gray">${esc(fechaLarga(t.diaR))}</span></div>` : ""}
         ${mode === "atr" && d ? (() => { const n = diasHabilesTipo(t.tipo, creadaDe(d), hoyD); return `<div class="small" style="margin-top:3px"><span class="tag ${n >= 3 ? "red" : "orange"}">Pendiente desde ${esc(fmtShort(creadaDe(d)))} · ${n} ${n === 1 ? "día" : "días"} de atraso</span>${t.huerfana ? ' <span class="muted">· ya pasó su ventana, pero sigue sin marcarse</span>' : ""}</div>`; })() : ""}
         ${t.tipo === "pdec" && !isDone ? `<div class="pp-actions" style="margin-top:8px"><button class="btn-primary" data-pdec="si" data-key="${esc(t.key)}">La quiero pautar</button><button class="end-btn" data-pdec="no" data-key="${esc(t.key)}">No la quiero pautar</button></div>` : ""}
         ${t.tipo === "rec" && !isDone ? `<div class="pp-actions" style="margin-top:8px"><button class="btn-primary" data-comresp="mismo" data-cid="${esc(t.contactoId)}">Sí, el mismo día</button><button class="end-btn" data-comresp="despues" data-cid="${esc(t.contactoId)}">Sí, después</button><button class="end-btn" data-comresp="no" data-cid="${esc(t.contactoId)}">No contestó</button></div>` : ""}
@@ -4645,7 +4649,7 @@ function renderTodo(mode = "hoy") {
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
   if (todoFilter === "Rodrigo" && mode === "hoy") return renderRodrigo(chips, selCol);
   const ca = cuentasActivas().n, sigC = pickCuenta();
-  const lineaCuentas = mode !== "hoy" ? (rango ? `<div class="small muted" style="margin-top:6px">${mode === "ayer" ? "Tareas de " + esc(fechaLarga(rango[0])) : "Semana del " + esc(fechaLarga(rango[0])) + " al " + esc(fechaLarga(rango[1]))} · hechas y sin hacer</div>` : "") : `<div class="small muted" style="margin-top:6px">Cuentas activas: ${EJECUTIVOS.map(o => `${o === "Berny" ? "Bernardo" : o} <b>${ca[o]}</b>`).join(" · ")} · la siguiente cuenta nueva va con <b>${sigC === "Berny" ? "Bernardo" : sigC}</b></div>`;
+  const lineaCuentas = mode !== "hoy" ? (rango ? `<div class="small muted" style="margin-top:6px">${mode === "ayer" ? "Tareas de " + esc(fechaLarga(rango[0])) : "Semana del " + esc(fechaLarga(rango[0])) + " al " + esc(fechaLarga(rango[1]))} · solo las que siguen sin hacer</div>` : "") : `<div class="small muted" style="margin-top:6px">Cuentas activas: ${EJECUTIVOS.map(o => `${o === "Berny" ? "Bernardo" : o} <b>${ca[o]}</b>`).join(" · ")} · la siguiente cuenta nueva va con <b>${sigC === "Berny" ? "Bernardo" : sigC}</b></div>`;
   return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>${lineaCuentas}
     <div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>
     ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
