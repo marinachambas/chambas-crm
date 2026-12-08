@@ -2629,6 +2629,67 @@ async function armarSegSnap() {
   } catch (e) { segSnapErr = (e && (e.message || e.code)) || "error"; }
   segSnapPaso = "";
 }
+// ---------- Reasignar cuentas subiendo un CSV (columnas: correo / email y asignar_a / dueño / ejecutivo) ----------
+const NOMBRE_EJEC = { bernardo:"Berny", berny:"Berny", aitana:"Aitana", ilan:"Ilan" };
+function parseCsvSimple(txt) {
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < txt.length; i++) {
+    const c = txt[i];
+    if (q) { if (c === '"' && txt[i + 1] === '"') { f += '"'; i++; } else if (c === '"') q = false; else f += c; continue; }
+    if (c === '"') q = true; else if (c === "," || c === ";" || c === "\t") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && txt[i + 1] === "\n") i++; row.push(f); f = ""; if (row.some(x => x.trim())) rows.push(row); row = []; }
+    else f += c;
+  }
+  row.push(f); if (row.some(x => x.trim())) rows.push(row);
+  return rows;
+}
+async function reasignarDesdeCsv(file) {
+  if (!db || !file) return;
+  const txt = (await file.text()).replace(/^\uFEFF/, "");
+  const rows = parseCsvSimple(txt); if (rows.length < 2) { toast("El CSV está vacío"); return; }
+  const head = rows[0].map(h => h.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+  const iE = head.findIndex(h => /^(correo|email|e-mail|mail)$/.test(h));
+  const iO = head.findIndex(h => /^(asignar_a|asignar a|nuevo|nuevo_dueno|dueno|owner|ejecutivo)$/.test(h));
+  if (iE < 0 || iO < 0) { toast("El CSV necesita las columnas correo y asignar_a"); return; }
+  const pedidos = rows.slice(1).map(r => ({ email:String(r[iE] || "").trim().toLowerCase(), owner:NOMBRE_EJEC[String(r[iO] || "").trim().toLowerCase()] || null, nombre:String(r[iO] || "").trim() })).filter(x => x.email);
+  const malos = pedidos.filter(x => !x.owner);
+  const buenos = pedidos.filter(x => x.owner);
+  if (!buenos.length) { toast("Ninguna fila tiene Bernardo, Aitana o Ilan en asignar_a"); return; }
+  // correo → cuenta (la cuenta es el admin del usuario en Chambas)
+  const mapa = {};
+  raw.forEach(r => { if (r.email && r.acc) mapa[r.email.toLowerCase()] = r.acc; });
+  (typeof packRows !== "undefined" ? packRows : []).forEach(a => { if (a.email && a.acc) mapa[String(a.email).toLowerCase()] = a.acc; });
+  const faltan = [...new Set(buenos.map(x => x.email).filter(e => !mapa[e]))];
+  if (faltan.length && mcp) {
+    try {
+      const q = `SELECT lower(email) email, COALESCE("adminId", id)::text acc FROM "user" WHERE lower(email) IN (${faltan.map(e => "'" + e.replace(/'/g, "''") + "'").join(",")})`;
+      const res = await mcp.callTool(SERVER, TOOL, { query:q, max_rows:2000 });
+      let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
+      (Array.isArray(p) ? p : []).forEach(x => { if (x.email && x.acc) mapa[x.email] = x.acc; });
+    } catch (_) {}
+  }
+  const cambios = [], sinCuenta = [], iguales = [];
+  buenos.forEach(x => {
+    const acc = mapa[x.email] || (accOwner["mail:" + x.email] ? "mail:" + x.email : null);
+    if (!acc) { sinCuenta.push(x.email); return; }
+    if (ejecDeCuenta(acc) === x.owner) { iguales.push(x.email); return; }
+    cambios.push({ ...x, acc, antes:ejecDeCuenta(acc) || "nadie" });
+  });
+  const nom = o => o === "Berny" ? "Bernardo" : o;
+  const porO = {}; cambios.forEach(c => { porO[c.owner] = (porO[c.owner] || 0) + 1; });
+  const resumen = Object.entries(porO).map(([o, n]) => `${n} → ${nom(o)}`).join(", ");
+  if (!cambios.length) { toast(`No hay nada que cambiar${iguales.length ? ` (${iguales.length} ya estaban asignadas así)` : ""}${sinCuenta.length ? ` · ${sinCuenta.length} correos sin cuenta en Chambas` : ""}`); return; }
+  if (!confirm(`Reasignar ${cambios.length} ${cambios.length === 1 ? "cuenta" : "cuentas"}: ${resumen}.` + (iguales.length ? `\n${iguales.length} ya estaban asignadas así (no cambian).` : "") + (sinCuenta.length ? `\n${sinCuenta.length} correos no tienen cuenta en Chambas: ${sinCuenta.slice(0, 5).join(", ")}${sinCuenta.length > 5 ? "…" : ""}` : "") + (malos.length ? `\n${malos.length} filas sin Bernardo, Aitana o Ilan en asignar_a (se ignoran).` : "") + "\n\nLas tareas que ya tengan dueño se quedan con quien las tiene; lo nuevo de estas cuentas le sale al nuevo dueño.")) return;
+  const at = hoyMx(); let ok = 0;
+  for (const c of cambios) {
+    const prev = accOwner[c.acc] || {};
+    const doc = { ...prev, owner:c.owner, at, por:`CSV ${at.slice(0, 10)}: ${nom(c.antes)} → ${nom(c.owner)}`, prevOwner:prev.owner || null, prevAt:prev.at || null };
+    accOwner = { ...accOwner, [c.acc]:doc };
+    try { await db.collection("todo_owner").doc(c.acc).set(doc); ok++; } catch (_) {}
+  }
+  render();
+  toast(`Listo: ${ok} ${ok === 1 ? "cuenta reasignada" : "cuentas reasignadas"} (${resumen})${sinCuenta.length ? ` · ${sinCuenta.length} sin cuenta` : ""}`);
+}
 // progreso del CSV del día: vacantes (40%) → paquetes (40%) → armar (10%) → guardar (10%)
 function segProgresoHtml() {
   const hora = Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(new Date()));
@@ -5814,6 +5875,7 @@ document.addEventListener("click", e => {
   if (t.closest("[data-sheetretry]")) { loadSheet(true); return; }
   if (t.closest("[data-renovmretry]")) { loadRenovM(true); return; }
   if (t.closest("[data-packretry]")) { loadPack(true); return; }
+  if (t.closest("[data-reasigcsv]")) { const inp = $("reasig-file"); if (inp) inp.click(); return; }
   if (t.closest("[data-cohretry]")) { loadCoh(true); return; }
   const cm_ = t.closest("[data-copymsg]"); if (cm_) { const tk = todoTasks().find(x => x.key === cm_.dataset.copymsg); if (tk && tk.msg) { const txt = tk.msg(ownerOf({ ...tk, d:todoDocs[tk.key] }) || "tu ejecutivo"); (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast("Mensaje copiado"), () => toast("No se pudo copiar")); } return; }
   const ts_ = t.closest("[data-todosub]"); if (ts_) { todoSub = ts_.dataset.todosub; render(); return; }
@@ -5919,6 +5981,7 @@ setInterval(renderUpdated, 60000);
 setInterval(() => { if (mcp && slkTkState !== "loading") loadSlackTickets(true); if (mcp && vbState !== "loading") loadVambe(true); if (mcp && segRespState !== "loading") loadSegResp(true); }, 10 * 60 * 1000);
 window.addEventListener("hashchange", () => { actOn = location.hash === "#actividad"; render(); });
 document.addEventListener("change", e => {
+  if (e.target && e.target.id === "reasig-file") { const f = e.target.files && e.target.files[0]; e.target.value = ""; reasignarDesdeCsv(f); return; }
   const rvf = e.target && e.target.dataset && e.target.dataset.renovfecha;
   if (rvf) { const v = e.target.value; if (/^\d{4}-\d{2}-\d{2}$/.test(v)) { guardarFechaRenov(rvf, { fecha:v }); toast(`Renueva el ${fmtShort(v)}: entra al Posible de ${MESES_L[Number(v.slice(5, 7)) - 1]}`); } return; }
   const rf = e.target && e.target.dataset && e.target.dataset.rofecha;
