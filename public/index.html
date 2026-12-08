@@ -2591,14 +2591,16 @@ async function loadSegResp(fresh = false) {
 }
 // ---------- CSV del día (lunes a viernes): UNA sola base por sección por día = las vacantes cuyo día 8 / 15 cae en la fecha de hoy (00:00–23:59, hora de México).
 // Se guarda una vez (escritura atómica) y nunca se vuelve a armar ni a sobrescribir ese día ----------
-let segSnap = null, segSnapDia = "", segSnapCargando = false;
+let segSnap = null, segSnapDia = "", segSnapCargando = false, segSnapUlt = 0;
 async function cargarSegSnap() {
   const hoy = localToday();
   if (!db || segSnapCargando || (segSnapDia === hoy && segSnap)) return;
-  segSnapCargando = true;
+  // se llama en cada render: si ya se revisó hace poco y todavía no hay CSV, espera 20 s antes de volver a preguntar (antes esto se ciclaba y se quedaba en "Revisando…")
+  if (segSnapDia === hoy && Date.now() - segSnapUlt < 20000) return;
+  segSnapCargando = true; segSnapUlt = Date.now();
   try { const sn = await db.collection("seg_csv").doc(hoy).get(); segSnap = sn.exists ? sn.data() : null; segSnapDia = hoy; } catch (_) {}
-  segSnapCargando = false;
-  if (!segSnap) await armarSegSnap();
+  try { if (!segSnap) await armarSegSnap(); } catch (_) {}
+  segSnapDia = hoy; segSnapCargando = false;
   render();
 }
 async function armarSegSnap() {
@@ -4373,7 +4375,7 @@ function renderTodo(mode = "hoy") {
       const hoy = localToday();
       const lbl = (subs.find(([k]) => k === todoSub) || [0, ""])[1];
       if (!esDiaHab(hoy)) { segCsv[todoSub] = []; return `<div class="small muted" style="margin-top:10px">Los CSV de seguimiento salen de lunes a viernes a las 7 am.</div>`; }
-      if (!segSnap || segSnapDia !== hoy) { segCsv[todoSub] = []; return `<div style="margin-top:10px"><button class="end-btn" disabled>⬇ Descargar CSV de WhatsApp · ${esc(lbl)}</button><span class="small muted" style="margin-left:8px">${segSnapCargando ? "Revisando…" : "El CSV de hoy se arma a las 7 am"}</span></div>`; }
+      if (!segSnap || segSnapDia !== hoy) { segCsv[todoSub] = []; return `<div style="margin-top:10px"><button class="end-btn" disabled>⬇ Descargar CSV de WhatsApp · ${esc(lbl)}</button><span class="small muted" style="margin-left:8px">${segSnapCargando ? "Revisando…" : (Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(new Date())) < 7 ? "El CSV de hoy se arma a las 7 am" : "Se arma en cuanto terminen de cargar las vacantes y los paquetes…")}</span></div>`; }
       const filas = (segSnap[todoSub] || []).filter(x => !TODO_FILTRO_PERSONAS.includes(todoFilter) || x.owner === todoFilter);
       const nums = [...new Set(filas.map(x => x.telefono))];
       segCsv[todoSub] = todoSub === "seg15" ? [...new Map(filas.map(x => [x.telefono + "|" + x.vacante, x])).values()] : nums;
