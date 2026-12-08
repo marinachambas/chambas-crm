@@ -3638,6 +3638,26 @@ function todoTasks() {
     const rv = vs[0] || null;
     const a = em ? { empresa:(rv && rv.empresa) || em, email:em, tel:(rv && rv.tel) || "", wa:(rv && rv.wa) || "" } : { empresa:"", email:"", tel:"", wa:"" };
     const cap = x => { x = String(x || "").trim().replace(/\s+/g, " "); return x ? x[0].toUpperCase() + x.slice(1) : ""; };
+    if (m.fmt && m.fmt.head) {
+      // versión ya redactada como el sistema (se armó al asignarla): encabezado + datos de la vacante + instrucción
+      const vv = m.fmt.vid ? raw.find(x => x.id === m.fmt.vid) : null;
+      const emp = (vv && vv.empresa) || a.empresa || "";
+      let h = esc(m.fmt.head);
+      if (vv && vv.vacante) { const nm = esc(vv.vacante.trim()); if (h.includes(nm)) h = h.replace(nm, `<b>${nm}</b>`); }
+      const ls = [];
+      if (vv) {
+        const desde = [vv.compra, vv.creada].filter(Boolean).sort().pop();
+        const dAct = desde ? Math.round((new Date(hoy + "T12:00:00") - new Date(desde + "T12:00:00")) / 864e5) : null;
+        ls.push(`${emo(vv.puesto)} ${esc(vv.puesto || "Sin tipo de puesto")} · ${esc(vv.estado)} · ${esc(vv.sueldo || "sin sueldo")}`);
+        (m.fmt.lineas || []).forEach(l => ls.push(esc(l)));
+        ls.push(`${vv.post ? `<b>${vv.post}</b> postulados` : '<span class="zero">0 postulados</span>'}${dAct != null ? ` en ${dAct} días activa` : ""} · ${vv.dias != null ? `le quedan <b>${vv.dias}</b> días · ` : ""}vence ${esc(fmtShort(vv.vence))}`);
+      } else (m.fmt.lineas || []).forEach(l => ls.push(esc(l)));
+      const grupoF = m.grupo || OTRAS_GRUPOS[0];
+      tasks.push({ key:diaria ? `man:${id}:${hoy}` : `man:${id}`, acc:(vv && vv.acc) || (rv && rv.acc) || null, grupo:grupoF, tipo:m.tipoT || "otra", manual:true, fixedOwner:m.owner, asig:diaria ? hoy : laboral(m.fecha || hoy),
+        a:vv ? { empresa:vv.empresa, email:vv.email, tel:vv.tel, wa:vv.wa } : a, peso:1e15,
+        head:`⚠️ ${h}${emp && !m.fmt.head.includes(emp) ? ` · ${esc(emp)}` : ""}`, lines:ls });
+      return;
+    }
     const punto = x => { x = cap(x); return x && !/[.!?…]$/.test(x) ? x + "." : x; };
     const texto = cap(m.texto).replace(/[.]+$/, "");
     const lines = [];
@@ -3884,6 +3904,21 @@ function tareasHuerfanas(tasks) {
       a:{ empresa:sn.empresa || "", email:sn.email || "", tel:sn.tel || "", wa:sn.wa || "" }, head:esc(sn.head || "Tarea pendiente"), lines:sn.line ? [esc(sn.line)] : [] };
   });
 }
+// tareas de un rango de días (Ayer / Esta semana): todas las que le tocaban a alguien esos días, hechas o no.
+// Se arman con el registro de cada tarea; si la tarea sigue viva se usa su versión completa.
+function tareasRango(d0, d1) {
+  const live = new Map(todoTasks().map(t => [t.key, t]));
+  return Object.entries(todoDocs).filter(([k, d]) => d && !d.eliminada && TODO_TIPOS[d.tipo] && !/^segenv/.test(k)).map(([k, d]) => {
+    const dia = creadaDe(d); if (!dia || dia < d0 || dia > d1) return null;
+    const lt = live.get(k);
+    if (lt) return { ...lt, d, diaR:dia };
+    const sn = d.snap || {};
+    return { key:k, acc:d.acc || null, tipoVista:d.tipo === "seg10" ? "seg8" : d.tipo, grupo:(d.tipo === "cancel6" ? "Cancelaciones" : sn.grupo) || (TODO_GRUPOS.find(g => g === sn.grupo)) || "Seguimiento", tipo:d.tipo, d, diaR:dia, huerfana:true,
+      a:{ empresa:sn.empresa || "", email:sn.email || "", tel:sn.tel || "", wa:sn.wa || "" }, head:esc(sn.head || "Tarea"), lines:sn.line ? [esc(sn.line)] : [] };
+  }).filter(Boolean);
+}
+// sábado a viernes de la semana en curso
+function semanaSabVie(hoy) { const w = new Date(hoy + "T12:00:00").getDay(); const ini = sumaDias(hoy, -((w + 1) % 7)); return [ini, sumaDias(ini, 6)]; }
 const esMsgTask = t => TIPOS_MSG.has(t.tipo) || (t.tipo === "reint" && TIPOS_MSG.has(t.tipoOrig));
 const visibleHoy = t => (hoyMsg() || !esMsgTask(t)) && esDiaHab(localToday());
 function todoAtrasadas() {
@@ -4531,20 +4566,25 @@ function renderTodo(mode = "hoy") {
   setTimeout(() => todoAssign(tasks), 0);
   const q = query.trim().toLowerCase();
   const hoyD = localToday();
-  const base = (mode === "atr" ? todoAtrasadas() : tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && !t.d.done && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoyD))).filter(t => (t.d && t.d.done) || !(diaTarea(t) > hoyD))).filter(t => (t.d && t.d.done) || visibleHoy(t));
+  const rango = mode === "ayer" ? [habilesAntes(hoyD, 1)[0] || sumaDias(hoyD, -1), habilesAntes(hoyD, 1)[0] || sumaDias(hoyD, -1)] : mode === "semana" ? semanaSabVie(hoyD) : null;
+  const base = (rango ? tareasRango(rango[0], rango[1]) : mode === "atr" ? todoAtrasadas() : tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && !t.d.done && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoyD))).filter(t => (t.d && t.d.done) || !(diaTarea(t) > hoyD))).filter(t => (t.d && t.d.done) || visibleHoy(t));
   const withDoc = base.filter(t => !q || `${t.a.empresa} ${t.a.email}`.toLowerCase().includes(q));
   const open = withDoc.filter(t => !(t.d && t.d.done));
   const done = mode === "atr" ? [] : withDoc.filter(t => t.d && t.d.done);
   withDoc.forEach(t => { t.owner = ownerOf(t); });
   // la sección Vambe solo aparece en el To-do de Moy
   const soloMoy = t => t.tipo !== "vambe" || todoFilter === "Moy";
-  const show = todoFilter === "done" ? done.filter(soloMoy) : open.filter(t => (todoFilter === "all" || t.owner === todoFilter) && soloMoy(t));
+  // Ayer / Esta semana: se ven todas (hechas y sin hacer); “Sin hacer” y “Hechas” filtran
+  const show = rango ? (todoFilter === "done" ? done : todoFilter === "open" ? open : withDoc.filter(t => todoFilter === "all" || t.owner === todoFilter)).filter(soloMoy)
+    : todoFilter === "done" ? done.filter(soloMoy) : open.filter(t => (todoFilter === "all" || t.owner === todoFilter) && soloMoy(t));
   const cntO = o => open.filter(t => t.owner === o && (t.tipo !== "vambe" || o === "Moy")).length;
   if (mode === "atr" && todoFilter === "done") todoFilter = "all";
-  const chips = [["all", mode === "atr" ? "Atrasadas" : "Pendientes", open.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, o === "Rodrigo" && mode !== "atr" ? roPendientes() : cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])]
+  if (!rango && todoFilter === "open") todoFilter = "all";
+  const chips = (rango ? [["all", "Todas", withDoc.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, withDoc.filter(t => t.owner === o && (t.tipo !== "vambe" || o === "Moy")).length]), ["open", "Sin hacer", open.filter(t => t.tipo !== "vambe").length], ["done", "Hechas", done.length]]
+    : [["all", mode === "atr" ? "Pendientes" : "Pendientes", open.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, o === "Rodrigo" && mode !== "atr" ? roPendientes() : cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])])
     .map(([id, l, n]) => `<button class="rchip${todoFilter === id ? " on" : ""}" data-todof="${esc(id)}">${OWNER_COLOR[id] ? `<span class="dot ${OWNER_COLOR[id]}"></span>` : ""}${l} <b>${n}</b></button>`).join("");
   // al elegir a una persona, solo se ven las pestañas donde tiene tareas
-  const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter) || todoFilter === "done"; // en Hechas y por persona solo se ven las categorías con tareas
+  const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter) || todoFilter === "done" || todoFilter === "open"; // en Hechas y por persona solo se ven las categorías con tareas
   const cuenta = g => show.filter(t => t.grupo === g).length;
   // en Seguimiento 8 / 15 días el número es cuántos WhatsApps trae el CSV de hoy (con el filtro de persona); si alguien ya respondió se agrega aparte
   const segCsvN = k => {
@@ -4586,6 +4626,8 @@ function renderTodo(mode = "hoy") {
         <div>${t.head || `Contactar a <b>${esc(a.empresa || a.email)}</b>`}${isDone && d.omitida ? ` <span class="tag red">❌ No se hizo (intencional)</span>` : ""}</div>
         <div class="v-mail">${esc(a.email)}${a.tel ? " · " + esc(a.tel) : ""}</div>
         ${(t.lines || []).map(l => `<div class="v-mail">${l}</div>`).join("")}
+        ${rango && mode === "semana" && t.diaR ? `<div class="small" style="margin-top:3px"><span class="tag gray">${esc(fechaLarga(t.diaR))}</span>${!(d && d.done) && t.diaR < hoyD ? ' <span class="tag orange">sin hacer</span>' : ""}</div>` : ""}
+        ${rango && mode === "ayer" && !(d && d.done) ? `<div class="small" style="margin-top:3px"><span class="tag orange">sin hacer</span></div>` : ""}
         ${mode === "atr" && d ? (() => { const n = diasHabilesTipo(t.tipo, creadaDe(d), hoyD); return `<div class="small" style="margin-top:3px"><span class="tag ${n >= 3 ? "red" : "orange"}">Pendiente desde ${esc(fmtShort(creadaDe(d)))} · ${n} ${n === 1 ? "día" : "días"} de atraso</span>${t.huerfana ? ' <span class="muted">· ya pasó su ventana, pero sigue sin marcarse</span>' : ""}</div>`; })() : ""}
         ${t.tipo === "pdec" && !isDone ? `<div class="pp-actions" style="margin-top:8px"><button class="btn-primary" data-pdec="si" data-key="${esc(t.key)}">La quiero pautar</button><button class="end-btn" data-pdec="no" data-key="${esc(t.key)}">No la quiero pautar</button></div>` : ""}
         ${t.tipo === "rec" && !isDone ? `<div class="pp-actions" style="margin-top:8px"><button class="btn-primary" data-comresp="mismo" data-cid="${esc(t.contactoId)}">Sí, el mismo día</button><button class="end-btn" data-comresp="despues" data-cid="${esc(t.contactoId)}">Sí, después</button><button class="end-btn" data-comresp="no" data-cid="${esc(t.contactoId)}">No contestó</button></div>` : ""}
@@ -4601,13 +4643,13 @@ function renderTodo(mode = "hoy") {
   const html = Object.entries(groups).map(([g, tipos]) => `<div class="todo-group">${Object.entries(tipos).map(([tp, arr]) => `<div class="todo-type"><div class="todo-type-h"><b>${esc(TODO_TIPOS[tp].titulo)}</b> <span class="muted">· ${arr.length}</span></div><div class="todo-instr">${esc(TODO_TIPOS[tp].instr)}${(tp === "ticket" || tp === "fac_slack") && slkTkState === "error" ? `<div class="small zero" style="margin-top:4px">No se pudo leer Slack #tickets-soporte: ${esc(slkTkErr)}</div>` : ""}</div>${arr.map(item).join("")}</div>`).join("")}</div>`).join("");
   const resumenAtr = mode === "atr" ? `<div class="atr-sum">${TODO_FILTRO_PERSONAS.map(o => { const mine = open.filter(t => t.owner === o); if (!mine.length) return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <span class="good">al día ✓</span></div>`; const n = Math.max(0, ...mine.map(t => t.d ? diasHabilesTipo(t.tipo, creadaDe(t.d), hoyD) : 0)); return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <b class="${mine.length >= 10 ? "zero" : "low"}">${mine.length}</b> ${mine.length === 1 ? "atrasada" : "atrasadas"} <span class="muted small">· la más vieja de hace ${n} ${n === 1 ? "día" : "días"}</span></div>`; }).join("")}</div>` : "";
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
-  if (todoFilter === "Rodrigo" && mode !== "atr") return renderRodrigo(chips, selCol);
+  if (todoFilter === "Rodrigo" && mode === "hoy") return renderRodrigo(chips, selCol);
   const ca = cuentasActivas().n, sigC = pickCuenta();
-  const lineaCuentas = mode === "atr" ? "" : `<div class="small muted" style="margin-top:6px">Cuentas activas: ${EJECUTIVOS.map(o => `${o === "Berny" ? "Bernardo" : o} <b>${ca[o]}</b>`).join(" · ")} · la siguiente cuenta nueva va con <b>${sigC === "Berny" ? "Bernardo" : sigC}</b></div>`;
+  const lineaCuentas = mode !== "hoy" ? (rango ? `<div class="small muted" style="margin-top:6px">${mode === "ayer" ? "Tareas de " + esc(fechaLarga(rango[0])) : "Semana del " + esc(fechaLarga(rango[0])) + " al " + esc(fechaLarga(rango[1]))} · hechas y sin hacer</div>` : "") : `<div class="small muted" style="margin-top:6px">Cuentas activas: ${EJECUTIVOS.map(o => `${o === "Berny" ? "Bernardo" : o} <b>${ca[o]}</b>`).join(" · ")} · la siguiente cuenta nueva va con <b>${sigC === "Berny" ? "Bernardo" : sigC}</b></div>`;
   return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>${lineaCuentas}
     <div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>
     ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
-    ${subHtml}${todoGrupo === "Seguimiento" && mode !== "atr" ? (() => {
+    ${subHtml}${todoGrupo === "Seguimiento" && mode === "hoy" ? (() => {
       // CSV del día: se arma una vez a las 7 am (lunes a viernes) con las vacantes que cumplen 8 / 15 días; respeta el filtro de persona
       cargarSegSnap();
       const hoy = localToday();
@@ -5207,31 +5249,40 @@ function estadoManual(id, m) {
   if (!diaria && laboral(m.fecha || localToday()) > localToday()) return `<span class="tag gray">Programada</span>`;
   return `<span class="tag yellow">Pendiente</span>`;
 }
+let manDraft = {}, manPrev = null, manFormateando = false;
+const manSel = (v, x) => v === x ? " selected" : "";
 function renderTareasManual() {
-  const hoy = localToday();
+  const hoy = localToday(), D = manDraft;
   const form = `<div class="ro-form" style="flex-direction:column;align-items:stretch">
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      <select id="man-owner" aria-label="Asignar a"><option value="">Asignar a…</option>${MAN_PERSONAS.map(([o, n]) => `<option value="${o}">${n}</option>`).join("")}</select>
-      <select id="man-macro" aria-label="Tipo de tarea"><option value="">Tipo de tarea…</option>${MAN_TIPOS.map(([m]) => `<option value="${esc(m)}">${esc(m === "Otro" ? "Otro tipo de tarea" : m)}</option>`).join("")}</select>
-      <select id="man-sub" aria-label="Subtipo"><option value="">Subtipo…</option></select>
-      <input id="man-ventana" type="text" placeholder="Nombre de la nueva ventana" maxlength="40" style="display:none;flex:1 1 200px">
+      <select id="man-owner" aria-label="Asignar a"><option value="">Asignar a…</option>${MAN_PERSONAS.map(([o, n]) => `<option value="${o}"${manSel(D.owner, o)}>${n}</option>`).join("")}</select>
+      <select id="man-macro" aria-label="Tipo de tarea"><option value="">Tipo de tarea…</option>${MAN_TIPOS.map(([m]) => `<option value="${esc(m)}"${manSel(D.macro, m)}>${esc(m === "Otro" ? "Otro tipo de tarea" : m)}</option>`).join("")}</select>
+      <select id="man-sub" aria-label="Subtipo">${D.macro ? manSubOpts(D.macro).replace(`value="${esc(D.sub || "")}"`, `value="${esc(D.sub || "")}" selected`) : '<option value="">Subtipo…</option>'}</select>
+      <input id="man-ventana" type="text" placeholder="Nombre de la nueva ventana" maxlength="40" value="${esc(D.ventana || "")}" style="${D.sub === "__nueva" ? "" : "display:none;"}flex:1 1 200px">
     </div>
-    <input id="man-txt" type="text" placeholder="¿Qué hay que hacer? (ej. Llamar para ofrecer el paquete de $2,500)" maxlength="300">
-    <textarea id="man-det" rows="2" maxlength="1000" placeholder="Detalle (opcional)" style="font:inherit;padding:8px;border:1px solid var(--line-strong);border-radius:8px"></textarea>
+    <input id="man-txt" type="text" placeholder="¿Qué hay que hacer? Escríbelo como quieras; Growth lo redacta como una tarea del sistema" maxlength="300" value="${esc(D.texto || "")}">
+    <textarea id="man-det" rows="2" maxlength="1000" placeholder="Detalle (opcional)" style="font:inherit;padding:8px;border:1px solid var(--line-strong);border-radius:8px">${esc(D.detalle || "")}</textarea>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      <input id="man-cli" type="email" placeholder="Correo del cliente (opcional)" style="flex:1 1 220px">
-      <select id="man-rep" aria-label="Se repite"><option value="unica">Solo una vez</option><option value="diaria">Todos los días hábiles</option></select>
-      <input id="man-fecha" type="date" value="${hoy}" aria-label="Fecha">
-      <button class="btn-primary" data-mansave>Asignar</button>
+      <input id="man-cli" type="email" placeholder="Correo del cliente (opcional)" style="flex:1 1 220px" value="${esc(D.cliente || "")}">
+      <select id="man-rep" aria-label="Se repite"><option value="unica">Solo una vez</option><option value="diaria"${manSel(D.rep, "diaria")}>Todos los días hábiles</option></select>
+      <input id="man-fecha" type="date" value="${esc(D.fecha || hoy)}" aria-label="Fecha">
+      <button class="btn-primary" data-mansave${manFormateando ? " disabled" : ""}>${manFormateando ? "Redactando…" : manPrev ? "Volver a redactar" : "Ver cómo queda"}</button>
     </div>
-    <div class="small muted">Sale en el To-do de esa persona, en la sección que elijas, como una tarea más del sistema, con ⚠️ y hasta arriba. No dice que tú la asignaste. Si pones el correo del cliente, trae sus vacantes activas y los botones de WhatsApp y Kapso.</div>
+    ${manPrev ? `<div class="todo-item" style="border:1px dashed var(--accent);margin-top:4px"><div class="todo-body" style="width:100%">
+      <div class="small muted" style="margin-bottom:6px">Así le va a salir a ${esc(nomP(manPrev.doc.owner))} en ${esc(manPrev.doc.macro === "Otras" ? "Otras" : manPrev.doc.macro)} › ${esc(manPrev.doc.grupo)} (puedes editar el texto):</div>
+      <div style="display:flex;gap:6px;align-items:center">⚠️ <input id="man-fhead" type="text" value="${esc(manPrev.fmt.head)}" style="flex:1"></div>
+      ${manPrev.vacTxt ? `<div class="v-mail" style="margin-top:4px">${manPrev.vacTxt}</div>` : ""}
+      <textarea id="man-flin" rows="2" style="width:100%;margin-top:6px;font:inherit;padding:6px;border:1px solid var(--line-strong);border-radius:8px">${esc((manPrev.fmt.lineas || []).join("\n"))}</textarea>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn-primary" data-manok>Asignar</button><button class="linkbtn" data-mancancel>Cancelar</button></div>
+    </div></div>` : ""}
+    <div class="small muted">Escribe la tarea como quieras: Growth la redacta como una tarea del sistema, usando los datos del cliente y de la vacante que menciones. Antes de asignarla ves cómo queda. Sale con ⚠️ hasta arriba de su sección y no dice que tú la asignaste.</div>
   </div>`;
   const ents = Object.entries(manTareas).filter(([, m]) => m && m.owner).sort((a, b) => String(b[1].creada).localeCompare(String(a[1].creada)));
   const porP = MAN_PERSONAS.map(([o, n]) => {
     const xs = ents.filter(([, m]) => m.owner === o); if (!xs.length) return "";
     return `<details class="ro-box" open><summary><b>${n}</b> <span class="muted">· ${xs.length} ${xs.length === 1 ? "tarea" : "tareas"}</span></summary>
       ${xs.map(([id, m]) => { const diaria = (m.rep || (m.tipo === "diaria" ? "diaria" : "unica")) === "diaria"; return `<div class="todo-item"><div class="todo-body">
-        <div>⚠️ ${esc(String(m.texto || "").charAt(0).toUpperCase() + String(m.texto || "").slice(1))} ${estadoManual(id, m)}</div>
+        <div>⚠️ ${esc(m.fmt && m.fmt.head ? m.fmt.head : String(m.texto || "").charAt(0).toUpperCase() + String(m.texto || "").slice(1))} ${estadoManual(id, m)}</div>
         <div class="v-mail">${esc(m.macro && m.macro !== "Otras" ? m.macro + " › " : "Otras › ")}${esc(m.grupo || OTRAS_GRUPOS[0])}</div>
         ${m.detalle ? `<div class="v-mail">${esc(m.detalle)}</div>` : ""}
         <div class="v-mail">${m.cliente ? esc(m.cliente) + " · " : ""}${diaria ? "Todos los días hábiles" : "Para el " + esc(fmtShort(m.fecha || ""))} · asignada el ${esc(fmtShort(String(m.creada || "").slice(0, 10)))}</div>
@@ -5241,9 +5292,28 @@ function renderTareasManual() {
   return `${form}${porP || `<div class="state"><b>Todavía no has asignado tareas</b>Escribe una arriba y elige a quién.</div>`}
     <div class="foot">Vista privada (solo se abre con #tareas en el link) · las tareas de un día salen en el To-do de esa persona desde la fecha que elijas; las diarias salen cada día hábil hasta que las borres</div>`;
 }
+const MAN_PROMPT = `Eres el sistema de tareas de Growth de ChambasAI (bolsa de trabajo por WhatsApp). Una persona del equipo escribió una tarea a mano y tú la tienes que redactar EXACTAMENTE con el estilo de las tareas automáticas del sistema, para que parezca generada por el sistema y no escrita por una persona.
+Estilo de las tareas del sistema (ejemplos reales):
+- "Revisar la vacante Carrocero B · Express San Silvestre"
+- "Contactar a Grupo Klein's"
+- "Atender ticket de +5255… · quiere cancelar"
+- Instrucciones: "Revisar que el sueldo sea competitivo para el puesto y la zona." "Ofrecerles el paquete de 5 vacantes por $2,500."
+Reglas:
+- "head": empieza con un verbo en infinitivo (Revisar, Contactar, Pedir, Confirmar, Llamar, Ofrecer, Enviar…). Máximo 90 caracteres. Si la tarea es sobre una vacante, incluye el nombre EXACTO de la vacante tal como viene en la lista. No pongas el nombre de la empresa al final (el sistema lo agrega).
+- "lineas": 1 o 2 frases cortas e impersonales con la instrucción concreta, terminadas en punto. Usa los datos reales que se te dan (por ejemplo, lo que dice hoy la dirección, el sueldo, los postulados) cuando sirvan. Nada de primera persona, ni "nuestro bot", ni "por favor", ni opiniones, ni mencionar quién la asigna.
+- "vacante_id": el id de la vacante de la lista a la que se refiere la tarea, o null si no se refiere a ninguna en particular.
+- Corrige ortografía y acentos. Español de México.
+Responde SOLO con JSON: {"head":"...","lineas":["..."],"vacante_id":"..."|null}`;
+function manVacLinea(vv) {
+  if (!vv) return "";
+  const hoy = localToday(), desde = [vv.compra, vv.creada].filter(Boolean).sort().pop();
+  const dAct = desde ? Math.round((new Date(hoy + "T12:00:00") - new Date(desde + "T12:00:00")) / 864e5) : null;
+  return `${emo(vv.puesto)} ${esc(vv.puesto || "Sin tipo de puesto")} · ${esc(vv.estado)} · ${esc(vv.sueldo || "sin sueldo")} · ${vv.post} postulados${dAct != null ? ` en ${dAct} días activa` : ""} · vence ${esc(fmtShort(vv.vence))}`;
+}
 async function manGuardar() {
   const v = id => ((document.getElementById(id) || {}).value || "").trim();
   const owner = v("man-owner"), macroSel = v("man-macro"), sub = v("man-sub"), texto = v("man-txt"), rep = v("man-rep") || "unica", fecha = v("man-fecha") || localToday();
+  manDraft = { owner, macro:macroSel, sub, ventana:v("man-ventana"), texto, detalle:v("man-det"), cliente:v("man-cli").toLowerCase(), rep, fecha };
   if (!owner) { toast("Elige a quién se la asignas"); return; }
   if (!macroSel) { toast("Elige el tipo de tarea"); return; }
   let macro, grupo, tipoT;
@@ -5257,11 +5327,35 @@ async function manGuardar() {
     macro = macroSel; grupo = st[0]; tipoT = st[1];
   }
   if (!texto) { toast("Escribe la tarea"); return; }
-  if (!db) return;
+  const doc = { owner, macro, grupo, tipoT, texto:texto.slice(0, 300), detalle:manDraft.detalle.slice(0, 1000), cliente:manDraft.cliente, rep, creada:hoyMx(), ...(rep === "diaria" ? {} : { fecha }) };
+  // vacantes del cliente (por correo o por la cuenta de ese correo)
+  const em = manDraft.cliente;
+  const acc0 = em ? (raw.find(x => String(x.email || "").toLowerCase() === em) || {}).acc : null;
+  const vacs = em ? raw.filter(x => String(x.email || "").toLowerCase() === em || (acc0 && x.acc === acc0)) : [];
+  // direcciones de esas vacantes, por si la tarea habla de la dirección
+  let dirs = {};
+  if (vacs.length && mcp) { try { const res = await mcp.callTool(SERVER, TOOL, { query:`SELECT id::text id, formatted_address dir FROM vacancy WHERE id IN (${vacs.map(x => `'${x.id}'::uuid`).join(",")})`, max_rows:200 }); let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} } (Array.isArray(p) ? p : []).forEach(x => { dirs[x.id] = x.dir; }); } catch (_) {} }
+  const tipoInfo = TODO_TIPOS[tipoT] || {};
+  const datos = `\n\nSECCIÓN DONDE VA LA TAREA: ${macro} › ${grupo}${tipoInfo.titulo ? ` (“${tipoInfo.titulo}”: ${tipoInfo.instr || ""})` : ""}
+TEXTO QUE ESCRIBIÓ LA PERSONA: ${texto}${manDraft.detalle ? `\nDETALLE: ${manDraft.detalle}` : ""}
+CLIENTE: ${vacs[0] ? vacs[0].empresa : em || "(no se indicó)"}
+VACANTES ACTIVAS DEL CLIENTE:${vacs.length ? vacs.map(x => `\n- id ${x.id} · "${x.vacante}" · puesto ${x.puesto || "—"} · ${x.estado} · sueldo ${x.sueldo || "—"} · ${x.post} postulados · le quedan ${x.dias ?? "—"} días · dirección: ${dirs[x.id] || "—"}`).join("") : " (ninguna)"}`;
+  manFormateando = true; render();
+  let fmt = null;
+  try { const out = await sample.json(MAN_PROMPT + datos, { maxTokens:600 }); if (out && out.head) fmt = { head:String(out.head).replace(/^⚠️\s*/, "").slice(0, 160), lineas:(Array.isArray(out.lineas) ? out.lineas : []).map(String).filter(Boolean).slice(0, 3), vid:vacs.some(x => x.id === out.vacante_id) ? out.vacante_id : null }; } catch (_) {}
+  if (!fmt) { const cap = x => { x = String(x || "").trim(); return x ? x[0].toUpperCase() + x.slice(1) : ""; }; fmt = { head:cap(texto).replace(/[.]+$/, ""), lineas:manDraft.detalle ? [cap(manDraft.detalle)] : [], vid:vacs.length === 1 ? vacs[0].id : null }; toast("No se pudo redactar automáticamente: revisa y ajusta el texto"); }
+  manFormateando = false;
+  manPrev = { doc, fmt, vacTxt:manVacLinea(fmt.vid ? raw.find(x => x.id === fmt.vid) : null) };
+  render();
+}
+async function manConfirmar() {
+  if (!manPrev || !db) return;
+  const head = (($("man-fhead") || {}).value || "").trim(), lin = (($("man-flin") || {}).value || "").split("\n").map(x => x.trim()).filter(Boolean);
+  if (!head) { toast("Falta el encabezado"); return; }
+  const doc = { ...manPrev.doc, fmt:{ head:head.replace(/^⚠️\s*/, ""), lineas:lin, vid:manPrev.fmt.vid || null } };
   const id = "m" + Date.now().toString(36);
-  const doc = { owner, macro, grupo, tipoT, texto:texto.slice(0, 300), detalle:v("man-det").slice(0, 1000), cliente:v("man-cli").toLowerCase(), rep, creada:hoyMx(), ...(rep === "diaria" ? {} : { fecha }) };
-  manTareas = { ...manTareas, [id]:doc }; syncOtrasGrupos(); render();
-  try { await db.collection("man_tareas").doc(id).set(doc); toast(`Tarea asignada a ${nomP(owner)}`); }
+  manTareas = { ...manTareas, [id]:doc }; syncOtrasGrupos(); manPrev = null; manDraft = {}; render();
+  try { await db.collection("man_tareas").doc(id).set(doc); toast(`Tarea asignada a ${nomP(doc.owner)}`); }
   catch (_) { const n = { ...manTareas }; delete n[id]; manTareas = n; render(); toast("No se guardó"); }
 }
 async function manBorrar(id) {
@@ -5829,7 +5923,7 @@ function renderInner() {
   if (loadState === "loading" && !raw.length) { $("content").innerHTML = skeleton(); return; }
   if (section === "sop") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderSoporte(); return; }
   if (section === "fact") { if (riskState === "idle") { loadRisk(); return; } if (sheetState === "idle") loadSheet(); $("content").innerHTML = renderFacturas(); return; }
-  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Días anteriores<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } cargarTodo(); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr") { $("content").innerHTML = renderTodo("atr"); return; } $("content").innerHTML = renderTodo(); return; }
+  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "ayer"}" data-todoview="ayer">Tareas de ayer</button><button aria-pressed="${todoView === "semana"}" data-todoview="semana">Esta semana</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Pendientes<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } cargarTodo(); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr" || todoView === "ayer" || todoView === "semana") { $("content").innerHTML = renderTodo(todoView); return; } $("content").innerHTML = renderTodo(); return; }
   if (section === "ins") $("seg").innerHTML = [["canc90", "Cancelaciones · 90 días"], ["canc30", "Cancelaciones · 30 días"], ["cancres", "Cancelaciones · 90 vs 30"], ["resp", "Tiempo de respuesta"], ["clientes", "Clientes"], ["contratados", "Contratados"], ["comunicacion", "Comunicación"]].map(([id, l]) => `<button aria-pressed="${insView === id}" data-insview="${id}">${l}</button>`).join("");
   if (section === "ins") { if (cancDState === "idle") loadCancData(); $("content").innerHTML = insView === "comunicacion" ? renderComunicacion() : insView === "contratados" ? renderContratadosIns() : insView === "clientes" ? renderClientes() : insView === "resp" ? renderRespuesta() : insView === "cancres" ? renderCancResumen() : renderCancelaciones(insView === "canc30" ? 30 : 90); if (openId) renderPanel(); return; }
   if (section === "cal" && calView === "pack") {
@@ -6132,6 +6226,8 @@ document.addEventListener("click", e => {
   if (t.closest("[data-renovmretry]")) { loadRenovM(true); return; }
   if (t.closest("[data-packretry]")) { loadPack(true); return; }
   if (t.closest("[data-mansave]")) { manGuardar(); return; }
+  if (t.closest("[data-manok]")) { manConfirmar(); return; }
+  if (t.closest("[data-mancancel]")) { manPrev = null; render(); return; }
   { const md = t.closest("[data-mandel]"); if (md) { manBorrar(md.dataset.mandel); return; } }
   { const om = t.closest("[data-todoomit]"); if (om) { todoToggle(om.dataset.todoomit, true, true); return; } }
   if (t.closest("[data-reasigcsv]")) { const inp = $("reasig-file"); if (inp) inp.click(); return; }
