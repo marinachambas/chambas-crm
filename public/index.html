@@ -569,6 +569,7 @@ const FILTERS = [
 ];
 const COLS = [
   { k:"vacante", label:"Vacante" },
+  { k:"ejec", label:"Ejecutivo" },
   { k:"pauta", label:"Pauta en Meta", sortKey:"pautaKey" },
   { k:"kapso", label:"Pidió ayuda", sortKey:"kapsoKey" },
   { k:"post", label:"Postulados", num:true },
@@ -5657,7 +5658,8 @@ function rows() {
     const d = pautaDocs[r.id] || {};
     const p = d.status === "Pautada";
     const k = r.wa ? kapso[r.wa] : null;
-    return { ...r, kapso:k || null, kapsoKey:k ? k.at : "", pauta:p ? "Pautada" : "No pautada", fecha:p ? (d.fecha || "") : "", pautaKey:p ? (d.fecha || "0000-00-00") : "", seg:d.segmentacion || "", hist:Array.isArray(d.historial) ? d.historial : [], notas:d.notas || "", by:d.updatedBy || null, at:d.updatedAt || null };
+    const ej = r.acc && typeof ejecDeCuenta === "function" ? ejecDeCuenta(r.acc) : null;
+    return { ...r, ejec:ej ? (ej === "Berny" ? "Bernardo" : ej) : "", ejecO:ej || "", kapso:k || null, kapsoKey:k ? k.at : "", pauta:p ? "Pautada" : "No pautada", fecha:p ? (d.fecha || "") : "", pautaKey:p ? (d.fecha || "0000-00-00") : "", seg:d.segmentacion || "", hist:Array.isArray(d.historial) ? d.historial : [], notas:d.notas || "", by:d.updatedBy || null, at:d.updatedAt || null };
   });
 }
 const pautaTag = r => r.pauta === "Pautada" ? tag(r.fecha ? fmtDate(r.fecha) : "Pautada · falta fecha", r.fecha ? "green" : "yellow") : (r.hist && r.hist.length ? `<span class="tag gray" title="${esc(r.hist.map(h => fmtDate(h.inicio) + " – " + fmtDate(h.fin) + (h.campana ? " · " + h.campana : "")).join("\n"))}">Sin pauta · antes ${esc(fmtShort(r.hist[r.hist.length - 1].inicio))}–${esc(fmtShort(r.hist[r.hist.length - 1].fin))}</span>` : tag("No pautada", "gray"));
@@ -5666,7 +5668,7 @@ function visible() {
   const f = FILTERS.find(x => x.id === filterId), q = query.trim().toLowerCase();
   const col = COLS.find(c => c.k === sort.k) || {};
   const k = col.sortKey || sort.k, dir = sort.dir === "asc" ? 1 : -1;
-  return rows().filter(r => f.test(r) && (!q || `${r.vacante} ${r.empresa} ${r.email}`.toLowerCase().includes(q)))
+  return rows().filter(r => f.test(r) && (!q || `${r.vacante} ${r.empresa} ${r.email} ${r.ejec}`.toLowerCase().includes(q)))
     .sort((a, b) => {
       const x = a[k], y = b[k];
       if (x == null || x === "") return (y == null || y === "") ? 0 : 1;
@@ -5728,6 +5730,7 @@ function renderInner() {
   const head = COLS.map(c => `<th class="${c.num ? "num" : ""}"><button data-sort="${c.k}">${esc(c.label)}<span class="arr">${sort.k === c.k ? (sort.dir === "asc" ? "↑" : "↓") : ""}</span></button></th>`).join("");
   const body = list.slice(0, shown).map(r => `<tr data-open="${r.id}">
     <td><div class="vcell"><span class="emocol"><span class="emo" title="${esc(r.puesto || "Sin tipo de puesto")}">${emo(r.puesto)}</span>${vacDot(r)}</span><div><div class="v-name">${esc(r.vacante)}</div><div class="v-co">${esc(r.empresa)}</div>${r.email ? `<div class="v-mail">${esc(r.email)}</div>` : ""}${r.tel ? `<div class="v-mail"><a class="tel" href="https://wa.me/${esc(r.wa)}" target="_blank" rel="noopener" title="Abrir en WhatsApp">${esc(r.tel)}</a></div>` : ""}</div></div></td>
+    <td class="small" style="white-space:nowrap">${r.ejec ? `<span class="tag ${OWNER_COLOR[r.ejecO] || "gray"}">${esc(r.ejec)}</span>` : '<span class="muted" title="Se le asigna en cuanto le salga su primera tarea">Sin asignar</span>'}</td>
     <td><button class="pauta-btn" data-pauta="${r.id}" aria-label="Cambiar pauta">${pautaTag(r)}</button>${r.pauta !== "Pautada" ? (pautaReq[r.id] && pautaReq[r.id].decision === "si" && pautaReq[r.id].estado === "pendiente" ? `<div style="margin-top:6px">${tag("Pauta solicitada", "blue")}</div>` : `<div style="margin-top:6px"><button class="linkbtn small" data-solpauta="${esc(r.id)}">Solicitar pauta</button></div>`) : ""}</td>
     <td><div class="kcell">${waBtn(r)}${kapsoBtn(r.wa)}${r.kapso ? `<span class="tag ${r.kapso.fromThem ? "red" : "blue"}" title="${esc((r.kapso.fromThem ? "El último mensaje lo mandó el cliente" : "El último mensaje lo mandó Kapso") + " · " + r.kapso.count + (r.kapso.count === 1 ? " conversación" : " conversaciones") + " en " + KAPSO_DAYS + " días")}">💬 ${esc(fmtDate(mxDate(r.kapso.at)))}</span>` : `<span class="muted">${kapsoState === "loading" ? "…" : "—"}</span>`}</div></td>
     <td class="num"><span class="${r.post === 0 ? "zero" : ""}">${r.post}</span></td>
