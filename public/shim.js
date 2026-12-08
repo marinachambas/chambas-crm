@@ -68,7 +68,8 @@
         onSnapshot(cb, err) { const l = { cb, err }; cols[name].listeners.add(l); schedule(); return () => cols[name].listeners.delete(l); },
         doc(id) {
           return {
-            async get() { const c = cols[name]; if (c.ver == null) await poll(); const v = cols[name].docs[id]; return { exists:v !== undefined, id, data:() => v }; },
+            // siempre lee del servidor (antes, si la colección no tenía listener, devolvía vacío y se sobrescribían docs como el CSV del día)
+            async get() { const j = await api(`/api/db?cols=${encodeURIComponent(name)}&since={}`); const x = j[name]; if (x && !x.same) { cols[name].docs = x.docs || {}; cols[name].ver = x.ver; } const v = cols[name].docs[id]; return { exists:v !== undefined, id, data:() => v }; },
             async set(data) { cols[name].docs = { ...cols[name].docs, [id]:data }; const j = await api("/api/db", { method:"POST", body:JSON.stringify({ op:"set", col:name, id, data }) }); cols[name].ver = j.ver; cols[name].listeners.forEach(l => l.cb(snap(name))); },
             async update(patch) { const cur = cols[name].docs[id] || {}; return this.set({ ...cur, ...patch }); },
             async delete() { const d = { ...cols[name].docs }; delete d[id]; cols[name].docs = d; const j = await api("/api/db", { method:"POST", body:JSON.stringify({ op:"delete", col:name, id }) }); cols[name].ver = j.ver; cols[name].listeners.forEach(l => l.cb(snap(name))); },

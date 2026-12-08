@@ -2591,7 +2591,7 @@ async function loadSegResp(fresh = false) {
 }
 // ---------- CSV del día (lunes a viernes): UNA sola base por sección por día = las vacantes cuyo día 8 / 15 cae en la fecha de hoy (00:00–23:59, hora de México).
 // Se guarda una vez (escritura atómica) y nunca se vuelve a armar ni a sobrescribir ese día ----------
-let segSnap = null, segSnapDia = "", segSnapCargando = false, segSnapUlt = 0;
+let segSnap = null, segSnapDia = "", segSnapCargando = false, segSnapUlt = 0, segSnapPaso = "", segSnapErr = "";
 async function cargarSegSnap() {
   const hoy = localToday();
   if (!db || segSnapCargando || (segSnapDia === hoy && segSnap)) return;
@@ -2605,7 +2605,8 @@ async function cargarSegSnap() {
 }
 async function armarSegSnap() {
   const hoy = localToday(), hora = Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(new Date()));
-  if (!db || !esDiaHab(hoy) || hora < 7 || loadState !== "ok" || !raw.length || packState !== "ok") return;
+  if (!db || !esDiaHab(hoy) || hora < 7 || loadState !== "ok" || !raw.length || (packState !== "ok" && packState !== "error")) return;
+  segSnapPaso = "armando"; segSnapErr = "";
   todoTasks();
   const lunes = new Date(hoy + "T12:00:00").getDay() === 1;
   const fila = t => { const r = t.vac || {}; const tel = [t.a && t.a.wa, t.a && t.a.tel, r.wa, r.tel].map(x => normPh(x)).find(x => x && x.length >= 10) || "";
@@ -2617,10 +2618,26 @@ async function armarSegSnap() {
   try {
     const ref = db.collection("seg_csv").doc(hoy);
     const sn = await ref.get(); if (sn.exists) { segSnap = sn.data(); segSnapDia = hoy; return; }
-    const ok = await ref.claim(doc);
+    segSnapPaso = "guardando";
+    let ok;
+    try { ok = await ref.claim(doc); }
+    catch (e) { // si el servidor todavía no tiene la escritura atómica, se guarda normal (solo si sigue sin existir)
+      const s1 = await ref.get(); if (s1.exists) { segSnap = s1.data(); segSnapDia = hoy; return; }
+      await ref.set(doc); ok = true; }
     if (ok) segSnap = doc; else { const s2 = await ref.get(); segSnap = s2.exists ? s2.data() : null; }
     segSnapDia = hoy;
-  } catch (_) {}
+  } catch (e) { segSnapErr = (e && (e.message || e.code)) || "error"; }
+  segSnapPaso = "";
+}
+// progreso del CSV del día: vacantes (40%) → paquetes (40%) → armar (10%) → guardar (10%)
+function segProgresoHtml() {
+  const hora = Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(new Date()));
+  if (hora < 7) return "El CSV de hoy se arma a las 7 am";
+  const vOk = loadState === "ok" && raw.length, pOk = packState === "ok" || packState === "error";
+  const pct = (vOk ? 40 : 0) + (pOk ? 40 : 0) + (segSnapPaso === "armando" ? 5 : segSnapPaso === "guardando" ? 10 : 0);
+  const paso = !vOk ? (loadState === "error" ? "no cargaron las vacantes, dale Actualizar" : "cargando vacantes")
+    : !pOk ? "cargando paquetes" : segSnapPaso === "guardando" ? "guardando" : "armando la lista";
+  return `<span style="display:inline-flex;align-items:center;gap:8px;vertical-align:middle"><span style="display:inline-block;width:120px;height:6px;border-radius:3px;background:var(--line,#eee);overflow:hidden"><span style="display:block;height:100%;width:${pct}%;background:#2f80ed;transition:width .3s"></span></span><b>${pct}%</b> · ${esc(paso)}${segSnapErr ? ` · <span style="color:#e03e3e">no se pudo guardar (${esc(segSnapErr)}), reintentando…</span>` : ""}</span>`;
 }
 // lista de clientes a contactar hoy (los que todavía no se marcan como "Ya envié el template"); al marcarlo desaparece y quedan solo las respuestas
 function segListaClientes(filas, sub) {
@@ -4375,7 +4392,7 @@ function renderTodo(mode = "hoy") {
       const hoy = localToday();
       const lbl = (subs.find(([k]) => k === todoSub) || [0, ""])[1];
       if (!esDiaHab(hoy)) { segCsv[todoSub] = []; return `<div class="small muted" style="margin-top:10px">Los CSV de seguimiento salen de lunes a viernes a las 7 am.</div>`; }
-      if (!segSnap || segSnapDia !== hoy) { segCsv[todoSub] = []; return `<div style="margin-top:10px"><button class="end-btn" disabled>⬇ Descargar CSV de WhatsApp · ${esc(lbl)}</button><span class="small muted" style="margin-left:8px">${segSnapCargando ? "Revisando…" : (Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(new Date())) < 7 ? "El CSV de hoy se arma a las 7 am" : "Se arma en cuanto terminen de cargar las vacantes y los paquetes…")}</span></div>`; }
+      if (!segSnap || segSnapDia !== hoy) { segCsv[todoSub] = []; return `<div style="margin-top:10px"><button class="end-btn" disabled>⬇ Descargar CSV de WhatsApp · ${esc(lbl)}</button><span class="small muted" style="margin-left:8px">${segProgresoHtml()}</span></div>`; }
       const filas = (segSnap[todoSub] || []).filter(x => !TODO_FILTRO_PERSONAS.includes(todoFilter) || x.owner === todoFilter);
       const nums = [...new Set(filas.map(x => x.telefono))];
       segCsv[todoSub] = todoSub === "seg15" ? [...new Map(filas.map(x => [x.telefono + "|" + x.vacante, x])).values()] : nums;
