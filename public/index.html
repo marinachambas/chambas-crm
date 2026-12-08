@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 3.4 · ChambasAI</title>
+<title>Growth 3.5 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -484,12 +484,13 @@ tr.dim td{opacity:.55}
   .rows{grid-template-columns:110px 1fr}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.todo-omit{background:none;border:0;cursor:pointer;font-size:13px;line-height:1;padding:2px 4px;margin-left:2px;opacity:.55;border-radius:4px}.todo-omit:hover{opacity:1;background:rgba(224,62,62,.08)}
 </style>
 </head>
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 3.4</h1>
+    <h1 id="app-name">Growth 3.5</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -2769,7 +2770,7 @@ const addDias = (f, n) => ymd(new Date(new Date(f + "T12:00:00").getTime() + n *
 // hechas y pendientes de un periodo: pendientes = las que seguían abiertas al cierre del último día (si el periodo incluye hoy, las pendientes de hoy)
 function progDatos(ini, fin) {
   const hoy = localToday();
-  const hechas = Object.entries(todoDocs).filter(([, d]) => d.done && d.doneAt && d.doneAt.slice(0, 10) >= ini && d.doneAt.slice(0, 10) <= fin).map(([k, d]) => ({ k, d, owner:d.doneOwner || d.owner }));
+  const hechas = Object.entries(todoDocs).filter(([, d]) => d.done && !d.omitida && d.doneAt && d.doneAt.slice(0, 10) >= ini && d.doneAt.slice(0, 10) <= fin).map(([k, d]) => ({ k, d, owner:d.doneOwner || d.owner }));
   const allT = progTareasCache();
   let pend;
   if (fin >= hoy) pend = allT.abiertas.filter(visibleHoy);
@@ -3281,6 +3282,16 @@ function todoTasks() {
             cp ? `Ha comprado <b>${cp.compradas}</b> ${cp.compradas === 1 ? "publicación" : "publicaciones"} · <b>${money(inv)}</b> invertidos` : (inv ? `<b>${money(inv)}</b> invertidos` : ""),
             cp ? (cp.sinUsar ? `<span class="tag orange">Le ${cp.sinUsar === 1 ? "queda 1 publicación pagada" : `quedan ${cp.sinUsar} publicaciones pagadas`} sin usar</span>` : "No le quedan publicaciones sin usar") : ""].filter(Boolean).join(" · ");
         })(),
+        (() => {
+          // último pago de renovación según la hoja Revenue (si nunca ha renovado, su último pago) + cuándo vence la vacante en curso
+          const em = String(best.email || "").toLowerCase();
+          const pagos = (sheetVentasAll || []).filter(v => v.cliente.toLowerCase() === em).sort((x, y) => x.d.localeCompare(y.d));
+          const ren = pagos.filter(v => /renov/i.test(v.tipo)).pop(), ult = ren || pagos[pagos.length - 1];
+          const pagoTxt = ult ? `💳 ${ren ? "Última renovación" : "Último pago (aún no renueva)"}: <b>${money(ult.monto)}</b> el ${esc(fmtShort(ult.d))}${ult.vacantes ? ` · ${ult.vacantes} ${ult.vacantes === 1 ? "vacante" : "vacantes"}` : ""}${ult.metodo ? ` · ${esc(ult.metodo)}` : ""}` : (sheetState === "ok" ? `<span class="muted">No encontré pagos de este correo en la hoja Revenue</span>` : "");
+          const quedan = best.vence ? Math.round((new Date(best.vence + "T12:00:00") - new Date(hoy + "T12:00:00")) / 864e5) : null;
+          const venceTxt = quedan == null ? "" : `⏳ Su vacante vence el <b>${esc(fmtShort(best.vence))}</b> · ${quedan <= 0 ? "<b>vence hoy</b>" : `le ${quedan === 1 ? "queda" : "quedan"} <b>${quedan}</b> ${quedan === 1 ? "día" : "días"}`}`;
+          return [pagoTxt, venceTxt].filter(Boolean).join(" · ");
+        })(),
         lista.map(({ r, p10 }) => `${emo(r.puesto)} ${esc(r.vacante)}: <b>${r.post}</b> postulados${p10 != null && p10 > 40 ? ` (${p10} en 10 días)` : ""} · <b>${r.real}</b> reales · <b>${r.asist}</b> asistencias${r.contr ? ` · <b>${r.contr}</b> contratados` : ""}`).join("<br>")],
       msg:o => rapidas.length
         ? `Hola, soy ${o} de Chambas 👋 Tu vacante "${best.vacante}" está teniendo muy buena respuesta: ${rapidas[0].p10} postulados en sus primeros 10 días 🙌 Si vas a contratar más personal, te conviene nuestro paquete de 5 vacantes por $2,500 (cada vacante de 30 días te sale en $500 en lugar de $1,160). ¿Te cuento cómo funciona?`
@@ -3652,13 +3663,16 @@ async function todoAssign(tasks) {
   render();
 }
 const hoyMx = () => new Date().toLocaleString("sv-SE", { timeZone:"America/Mexico_City" }).slice(0, 16);
-async function todoToggle(key, done) {
+// omitir = ❌ "no se hizo, a propósito": sale de pendientes igual que una hecha, pero queda marcada como no hecha y no cuenta como tarea hecha en Progreso
+async function todoToggle(key, done, omitir = false) {
   const prev = todoDocs[key]; if (!prev || !db) return;
   const tk = todoTasks().find(x => x.key === key);
   const doneOwner = done ? (tk ? ownerOf({ ...tk, d:prev }) : null) || prev.owner : null;
-  const doc = { ...prev, done, doneAt:done ? hoyMx() : null, doneBy:done ? (myId || null) : null, doneOwner, acc:prev.acc || (tk && tk.acc) || null };
+  const doc = { ...prev, done, doneAt:done ? hoyMx() : null, doneBy:done ? (myId || null) : null, doneOwner, acc:prev.acc || (tk && tk.acc) || null,
+    omitida:done && omitir ? true : null, cierre:done && omitir ? "no se hizo (intencional)" : (done ? prev.cierre || null : null) };
   todoDocs = { ...todoDocs, [key]:doc }; render();
   try { await db.collection("todo").doc(key).set(doc); } catch (_) { todoDocs = { ...todoDocs, [key]:prev }; render(); toast("No se guardó"); return; }
+  if (done && omitir) { toast("Se quitó de pendientes: no se hizo (intencional)"); return; }
   if (done && tk && (COM_CAT[tk.tipo] || tk.tipo === "reint")) registrarContacto(tk, doneOwner);
   // factura hecha en el To-do = factura emitida en la sección Facturas (y al revés), para que no se haga dos veces
   if (done && tk && (tk.tipo === "fac_emi" || tk.tipo === "fac_slack" || tk.tipo === "fac_sol")) emitirDesdeTodo(tk);
@@ -4420,10 +4434,10 @@ function renderTodo(mode = "hoy") {
     const a = t.a, d = t.d, isDone = d && d.done;
     return `<div class="todo-item${isDone ? " done" : ""}">
       ${(() => { const cid = segConvId(t); return cid ? (segK[cid] ? `<button class="plus-btn on" data-segplus="${esc(t.key)}" title="Ver en la pestaña Seguimiento">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="${esc(t.key)}" title="Dar seguimiento a esta conversación en la pestaña Seguimiento">+ Seguir</button>`) : ""; })()}
-      ${t.tipo === "pdec" || t.tipo === "rec" ? "" : `<label class="todo-check"><input type="checkbox" data-todochk="${esc(t.key)}" ${isDone ? "checked" : ""} ${d && db ? "" : "disabled"} aria-label="Marcar como hecha"></label>`}
+      ${t.tipo === "pdec" || t.tipo === "rec" ? "" : `<label class="todo-check"><input type="checkbox" data-todochk="${esc(t.key)}" ${isDone ? "checked" : ""} ${d && db ? "" : "disabled"} aria-label="Marcar como hecha"></label>${!isDone && d && db ? `<button class="todo-omit" data-todoomit="${esc(t.key)}" title="No se hizo, a propósito: se quita de pendientes" aria-label="No se hizo (intencional)">❌</button>` : ""}`}
       <span class="tl-btns">${t.tipo === "vambe" ? `<a class="vb-btn" href="${esc(t.vambe || VAMBE_APP)}" target="_blank" rel="noopener" title="${t.vambe ? "Abrir el chat en Vambe" : "Abrir Vambe (la alerta no trae liga directa al chat)"}">${VB_ICON}</a>` : ""}${a.wa ? `<a class="wa-btn" href="https://wa.me/${esc(a.wa)}${t.msg ? "?text=" + encodeURIComponent(t.msg(t.owner || "tu ejecutivo")) : ""}" target="_blank" rel="noopener" title="${t.msg ? "Abrir WhatsApp con el mensaje escrito" : "Escribirle por WhatsApp"}">${WA_ICON}</a>` : ""}${kapsoBtn(a.wa)}</span>
       <div class="todo-body">
-        <div>${t.head || `Contactar a <b>${esc(a.empresa || a.email)}</b>`}</div>
+        <div>${t.head || `Contactar a <b>${esc(a.empresa || a.email)}</b>`}${isDone && d.omitida ? ` <span class="tag red">❌ No se hizo (intencional)</span>` : ""}</div>
         <div class="v-mail">${esc(a.email)}${a.tel ? " · " + esc(a.tel) : ""}</div>
         ${(t.lines || []).map(l => `<div class="v-mail">${l}</div>`).join("")}
         ${mode === "atr" && d ? (() => { const n = diasHabilesTipo(t.tipo, creadaDe(d), hoyD); return `<div class="small" style="margin-top:3px"><span class="tag ${n >= 3 ? "red" : "orange"}">Pendiente desde ${esc(fmtShort(creadaDe(d)))} · ${n} ${n === 1 ? "día" : "días"} de atraso</span>${t.huerfana ? ' <span class="muted">· ya pasó su ventana, pero sigue sin marcarse</span>' : ""}</div>`; })() : ""}
@@ -5875,6 +5889,7 @@ document.addEventListener("click", e => {
   if (t.closest("[data-sheetretry]")) { loadSheet(true); return; }
   if (t.closest("[data-renovmretry]")) { loadRenovM(true); return; }
   if (t.closest("[data-packretry]")) { loadPack(true); return; }
+  { const om = t.closest("[data-todoomit]"); if (om) { todoToggle(om.dataset.todoomit, true, true); return; } }
   if (t.closest("[data-reasigcsv]")) { const inp = $("reasig-file"); if (inp) inp.click(); return; }
   if (t.closest("[data-cohretry]")) { loadCoh(true); return; }
   const cm_ = t.closest("[data-copymsg]"); if (cm_) { const tk = todoTasks().find(x => x.key === cm_.dataset.copymsg); if (tk && tk.msg) { const txt = tk.msg(ownerOf({ ...tk, d:todoDocs[tk.key] }) || "tu ejecutivo"); (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast("Mensaje copiado"), () => toast("No se pudo copiar")); } return; }
