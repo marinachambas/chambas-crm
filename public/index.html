@@ -3497,9 +3497,11 @@ function todoTasks() {
   // CSV / tareas del día (lunes a viernes, desde las 7 am): los candidatos que dijeron "me contrataron" el día anterior; el lunes, los de viernes, sábado y domingo
   const horaMxC = Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(new Date()));
   const wC = new Date(hoy + "T12:00:00").getDay();
+  // solo el 8 dic (arranque): todos los que dijeron "me contrataron" antes de hoy en vacantes activas; desde el 9 dic, solo los del día anterior
+  const contrTodosHoy = hoy === "2026-12-08";
   const diasContr = !esDiaHab(hoy) || horaMxC < 7 ? [] : wC === 1 ? [sumaDias(hoy, -3), sumaDias(hoy, -2), sumaDias(hoy, -1)] : [sumaDias(hoy, -1)];
   const porVacC = {};
-  contratados.filter(c => !esSi(c.confirmado) && c.marco && diasContr.includes(String(c.marco).slice(0, 10))).forEach(c => { (porVacC[c.vid] ||= []).push(c); });
+  contratados.filter(c => !esSi(c.confirmado) && c.marco && (contrTodosHoy ? String(c.marco).slice(0, 10) < hoy : diasContr.includes(String(c.marco).slice(0, 10)))).forEach(c => { (porVacC[c.vid] ||= []).push(c); });
   Object.entries(porVacC).forEach(([vid, cs]) => {
     const r = raw.find(v => v.id === vid); if (!r || r.jobType === "ai_work") return;
     if (noContactar[r.acc] || /@chambas\.ai$/i.test(r.email || "")) return;
