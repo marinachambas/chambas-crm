@@ -16,7 +16,7 @@ async function cached(key, ms, fn) {
 }
 const KAPSO_TOOLS = new Set(["list_whatsapp_conversations", "kapso_inbox_read", "list_whatsapp_messages"]);
 // Única excepción a las tablas de candidatos (decisión de Marina, 8 dic): nombre y teléfono SOLO de los candidatos que dijeron
-// "me contrataron" en los últimos 14 días, en vacantes activas y que el cliente todavía no confirma. Consulta fija: no recibe SQL de afuera.
+// "me contrataron" en los últimos 60 días, en vacantes activas y que el cliente todavía no confirma. Consulta fija: no recibe SQL de afuera.
 const SQL_CONTRATADOS_CONTACTO = `SELECT i.id::text iid,
   COALESCE(NULLIF(TRIM(e.name), ''), NULLIF(TRIM(l.name), ''), NULLIF(TRIM(CONCAT_WS(' ', l.first_name, l.last_name)), '')) cand_nombre,
   COALESCE(NULLIF(e.phone, ''), l.phone) cand_tel
@@ -24,7 +24,7 @@ FROM interview i JOIN vacancy v ON v.id = i."vacancyId"
 LEFT JOIN employee e ON e.id = i."employeeId" LEFT JOIN leads l ON l.id = i."leadId"
 JOIN LATERAL (SELECT MAX(c.answered_at) at FROM check_in c WHERE c.interview_id = i.id AND c.outcome_code = 'hired') ch ON ch.at IS NOT NULL
 WHERE v.status = 'enable' AND v.deleted_at IS NULL AND i.deleted_at IS NULL AND i.employed IS NOT TRUE
-  AND ch.at > NOW() - interval '14 days'`;
+  AND ch.at > NOW() - interval '60 days'`;
 async function sqlFija(q) {
   const c = await getPool().connect();
   try { await c.query("BEGIN READ ONLY"); await c.query("SET LOCAL statement_timeout = 55000"); const r = await c.query(q); await c.query("COMMIT"); return r.rows; }
