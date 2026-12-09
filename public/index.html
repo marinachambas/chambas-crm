@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 3.5 · ChambasAI</title>
+<title>Growth 3.6 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -490,7 +490,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 3.5</h1>
+    <h1 id="app-name">Growth 3.6</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -3220,7 +3220,8 @@ FROM "user" u LEFT JOIN "user" adm ON adm.id = u."adminId" WHERE lower(u.email) 
     if (Array.isArray(p)) { const n = {}; p.forEach(x => { n[x.email] = { acc:x.acc, wa:waNum(x.lada, x.phone), tel:fmtTel(x.lada, x.phone), empresa:x.empresa || "" }; }); cancelContacts = n; render(); }
   } catch (_) { cancelContactsKey = ""; }
 }
-const QUEJAS_SQL = "WITH sig AS (\n  SELECT r.interview_id, 'no_reply' k, r.answered_at at, NULL::text txt FROM interview_reminder r\n   WHERE r.kind = 'contact_d1' AND r.answer_code = 'no_reply' AND r.answered_at > NOW() - interval '14 days'\n  UNION ALL\n  SELECT c.interview_id, a.question || ':' || a.code, c.answered_at, a.other_text FROM check_in_answer a JOIN check_in c ON c.id = a.check_in_id\n   WHERE c.answered_at > NOW() - interval '14 days'\n     AND ((a.question = 't1_barrier_interview' AND a.code = 'reclutador')\n       OR (a.question = 't1_rejected_why' AND a.code IN ('sueldo_distinto', 'ubicacion_incorrecta', 'vacante_ocupada'))\n       OR (a.question = 't2_perception' AND a.code = 'no_recomiendo'))\n),\ns2 AS (\n  SELECT COALESCE(u.\"adminId\", u.id)::text acc, v.id::text vid, COALESCE(vs.title, v.name, '') vac, sig.k, sig.at, sig.interview_id::text iid\n  FROM sig JOIN interview i ON i.id = sig.interview_id JOIN vacancy v ON v.id = i.\"vacancyId\" JOIN \"user\" u ON u.id = v.\"userId\"\n  LEFT JOIN vacancy_structured vs ON vs.vacancy_id::text = v.id::text\n  WHERE v.status = 'enable' AND v.deleted_at IS NULL AND COALESCE(v.is_external, false) = false AND v.job_type = 'traditional'\n)\nSELECT acc, json_agg(json_build_object('vid', vid, 'vac', vac, 'k', k, 'iid', iid, 'd', to_char(at AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD')))::text items\nFROM s2 GROUP BY acc";
+// (3.6) solo vacantes activas ahora (status enable y suscripción sin vencer) y solo reportes desde que empezó su periodo activo actual (renovaciones seguidas cuentan como el mismo periodo)
+const QUEJAS_SQL = "WITH act AS (\n  SELECT v.id FROM vacancy v LEFT JOIN vacancy_payment vp ON vp.vacancy_id = v.id AND vp.deleted_at IS NULL\n  WHERE v.status = 'enable' AND v.deleted_at IS NULL AND COALESCE(v.is_external, false) = false AND v.job_type = 'traditional'\n  GROUP BY v.id HAVING MAX(vp.expires_at) IS NULL OR MAX(vp.expires_at) > NOW()\n),\npays AS (\n  SELECT vp.vacancy_id, COALESCE(vp.activated_at, vp.created_at) ini,\n    MAX(vp.expires_at) OVER (PARTITION BY vp.vacancy_id ORDER BY COALESCE(vp.activated_at, vp.created_at) ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prevfin\n  FROM vacancy_payment vp WHERE vp.deleted_at IS NULL AND vp.vacancy_id IN (SELECT id FROM act)\n),\nwin AS (\n  SELECT a.id vid, COALESCE(MAX(p.ini) FILTER (WHERE p.prevfin IS NULL OR p.ini > p.prevfin + interval '1 day'), v.created_at) desde\n  FROM act a JOIN vacancy v ON v.id = a.id LEFT JOIN pays p ON p.vacancy_id = a.id GROUP BY a.id, v.created_at\n),\nsig AS (\n  SELECT r.interview_id, 'no_reply' k, r.answered_at at FROM interview_reminder r\n   WHERE r.kind = 'contact_d1' AND r.answer_code = 'no_reply' AND r.answered_at > NOW() - interval '365 days'\n  UNION ALL\n  SELECT c.interview_id, a.question || ':' || a.code, c.answered_at FROM check_in_answer a JOIN check_in c ON c.id = a.check_in_id\n   WHERE c.answered_at > NOW() - interval '365 days' AND a.question = 't1_barrier_interview' AND a.code = 'reclutador'\n),\ns2 AS (\n  SELECT COALESCE(u.\"adminId\", u.id)::text acc, v.id::text vid, COALESCE(vs.title, v.name, '') vac, sig.k, sig.at, sig.interview_id::text iid\n  FROM sig JOIN interview i ON i.id = sig.interview_id JOIN win ON win.vid = i.\"vacancyId\" JOIN vacancy v ON v.id = i.\"vacancyId\" JOIN \"user\" u ON u.id = v.\"userId\"\n  LEFT JOIN vacancy_structured vs ON vs.vacancy_id::text = v.id::text\n  WHERE i.deleted_at IS NULL AND sig.at >= win.desde\n)\nSELECT acc, json_agg(json_build_object('vid', vid, 'vac', vac, 'k', k, 'iid', iid, 'd', to_char(at AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD')))::text items\nFROM s2 GROUP BY acc";
 let quejasRows = [], quejasState = "idle";
 async function loadQuejas(fresh = false) {
   if (!mcp) { quejasState = "error"; render(); return; }
@@ -3244,6 +3245,7 @@ const QUEJA_LBL = {
 };
 const QUEJA_NOCONT = new Set(["no_reply", "t1_barrier_interview:reclutador"]);
 const QUEJA_MIN_NOCONT = 5;
+const REP_MIN = 5; // mínimo de candidatos distintos que reportaron para mandar confirmar_vacante_activa
 const lunesDe = d => { const x = new Date(d + "T12:00:00"); const k = (x.getDay() + 6) % 7; x.setDate(x.getDate() - k); return ymd(x); };
 const TODO_OWNERS = ["Rodrigo", "Berny", "Aitana", "Ilan"];
 // Rodrigo ya no recibe tareas nuevas. Ilan salió de Growth el 3 de diciembre: TODOS los clientes de Rodrigo van con Aitana para tareas NUEVAS desde el 3 de diciembre
@@ -3551,23 +3553,36 @@ function todoTasks() {
         ...cs.filter(c => c.cand_nombre || c.cand_tel).map(c => `👤 ${esc(nombreProp(c.cand_nombre) || "Sin nombre")}${nombreDudoso(c.cand_nombre) ? ' <span class="tag orange">nombre dudoso</span>' : ""}${c.cand_tel ? " · " + esc(fmtTelCand(c.cand_tel)) : ""}`)],
       msg:o => `Hola, soy ${o} de Chambas 👋 ${n === 1 ? "Uno de tus candidatos" : n + " de tus candidatos"} de la vacante "${r.vacante}" nos ${n === 1 ? "dijo" : "dijeron"} que ya ${n === 1 ? "lo contrataste" : "los contrataste"} 🎉 ${cs.filter(c => c.cand_nombre).map(c => `${n === 1 ? "Su nombre es" : "·"} ${nombreProp(c.cand_nombre)}${c.cand_tel ? ` y su teléfono es ${fmtTelCand(c.cand_tel)}` : ""}${n === 1 ? "." : ""}`).join(" ")}${cs.some(c => c.cand_nombre) ? " " : ""}¿Nos confirmas si ${n === 1 ? "quedó" : "quedaron"}? Así actualizamos tu vacante.` });
   });
-  // 12b) Reportes de candidatos que no han podido contactar al reclutador → CSV del día (7 am) con el template confirmar_vacante_activa_*
-  // el 8 dic: todas las vacantes activas con reportes (últimos 14 días, menos los de hoy); desde el 9: los reportes del día anterior (el lunes, de viernes a domingo)
-  {
+  // 12b) Reportes de candidatos que no han podido contactar al reclutador → CSV del día (7 am, lunes a viernes) con el template confirmar_vacante_activa_*
+  // (3.6) una vacante entra al CSV solo cuando junta 5 o más candidatos distintos que reportaron (hasta el día anterior, desde que empezó su periodo activo actual)
+  // solo vacantes activas: la consulta ya las filtra y además tienen que estar en la base de vacantes activas del CRM (raw)
+  // después de mandarle el template, solo vuelve a entrar cuando junta 5 candidatos NUEVOS (que no hayan reportado antes del envío)
+  // “enviado” = su tarea reporte:<vid>:<día> quedó marcada como hecha (incluye ❌ intencional); ese envío cubre todo lo reportado antes de ese día
+  if (esDiaHab(hoy) && horaMxC >= 7) {
+    const ultEnvio = {};
+    Object.entries(todoDocs).forEach(([k, d]) => { const m = /^reporte:([^:]+):(\d{4}-\d{2}-\d{2})$/.exec(k); if (m && d && d.done && (!ultEnvio[m[1]] || m[2] > ultEnvio[m[1]])) ultEnvio[m[1]] = m[2]; });
     const porVacR = {};
     quejasRows.forEach(qr => qr.items.forEach(it => {
-      if (!QUEJA_NOCONT.has(it.k)) return;
-      if (contrTodosHoy ? !(it.d < hoy) : !diasContr.includes(it.d)) return;
-      const v = porVacR[it.vid] || (porVacR[it.vid] = { acc:qr.acc, n:{}, dias:[], cands:new Set() }); v.n[it.k] = (v.n[it.k] || 0) + 1; v.dias.push(it.d); v.cands.add(it.iid || (it.k + it.d + v.cands.size));
+      if (!QUEJA_NOCONT.has(it.k) || !(it.d < hoy)) return;
+      const v = porVacR[it.vid] || (porVacR[it.vid] = { acc:qr.acc, items:[] }); v.items.push(it);
     }));
     Object.entries(porVacR).forEach(([vid, x]) => {
       const r = raw.find(v => v.id === vid); if (!r || r.jobType === "ai_work") return;
       if (noContactar[r.acc] || /@chambas\.ai$/i.test(r.email || "")) return;
-      const total = x.cands.size;
+      const corte = ultEnvio[vid] || "";
+      const candId = it => it.iid || (it.k + it.d);
+      const yaIncluidos = new Set(x.items.filter(it => corte && it.d < corte).map(candId));
+      const nuevos = x.items.filter(it => !corte || it.d >= corte).filter(it => !yaIncluidos.has(candId(it)));
+      const cands = new Set(nuevos.map(candId));
+      if (cands.size < REP_MIN) return;
+      // un reporte por candidato (si reportó las dos cosas, cuenta en su reporte más reciente)
+      const porCand = {}; nuevos.forEach(it => { const c = candId(it); if (!porCand[c] || it.d > porCand[c].d) porCand[c] = it; });
+      x.n = {}; Object.values(porCand).forEach(it => { x.n[it.k] = (x.n[it.k] || 0) + 1; });
+      const total = cands.size;
       tasks.push({ key:`reporte:${vid}:${laboral(hoy)}`, acc:r.acc, grupo:"Retro candidatos", tipo:"reporte", a:{ empresa:r.empresa, email:r.email, tel:r.tel, wa:r.wa }, peso:total, vac:r.vacante,
         resumen:resumenReportes(x.n), nRep:total, candTxt:`${total} ${total === 1 ? "candidato" : "candidatos"}`,
         head:`Confirmar si sigue abierta la vacante <b>${esc(r.vacante)}</b> · ${esc(r.empresa)}`,
-        lines:[`${total} ${total === 1 ? "candidato reportó" : "candidatos reportaron"}: ${esc(resumenReportes(x.n))}`] });
+        lines:[`${total} ${total === 1 ? "candidato reportó" : "candidatos reportaron"}: ${esc(resumenReportes(x.n))}`, corte ? `<span class="muted">Ya se le mandó el template el ${esc(fmtShort(corte))}; estos son candidatos nuevos desde entonces</span>` : ""].filter(Boolean) });
     });
   }
   // 13) Pagos fallidos: el pago no pasó y la suscripción NO se canceló → contactar (lunes a jueves)
@@ -3819,7 +3834,7 @@ const TODO_TIPOS = {
   pagofallo:{ titulo:"Su pago no pasó", instr:"El cobro falló pero el cliente NO canceló su suscripción. Escribirle para que revise su método de pago o pague por transferencia. Desaparece sola cuando el cobro pasa o si cancela." },
   rec:{ titulo:"¿Te contestó el cliente?", instr:"El día hábil anterior le escribiste a estos clientes por una cancelación, un pago fallido o la retro de sus candidatos (uno por contacto). Marca si te contestaron: si no, la tarea vuelve en Reintentos para escribirles otra vez (máximo 3 mensajes en 3 días distintos)." },
   reint:{ titulo:"Volver a escribir", instr:"Estos clientes no contestaron tu mensaje anterior. Escríbeles otra vez y marca la tarea como hecha; al día siguiente te va a llegar el recordatorio de si contestaron." },
-  reporte:{ titulo:"Confirmar si sigue abierta la vacante", instr:"Vacantes con reportes de candidatos que no han podido contactar al reclutador. Se mandan por el CSV de WhatsApp con el template confirmar_vacante_activa." },
+  reporte:{ titulo:"Confirmar si sigue abierta la vacante", instr:"Vacantes con 5 o más candidatos que reportaron que no han podido contactar al reclutador. Después de mandarles el template, solo vuelven a salir cuando juntan 5 candidatos nuevos. Se mandan por el CSV de WhatsApp con el template confirmar_vacante_activa." },
   rep_resp:{ titulo:"💬 Respondieron sobre su vacante", instr:"El cliente contestó si su vacante sigue abierta. Revisar su respuesta en Kapso y actualizar la vacante en su cuenta: si ya se cubrió o ya no está activa, pausarla o cerrarla; si sigue abierta, pedirle que conteste a sus candidatos." },
   contr_si:{ titulo:"🥳 Confirmaron la contratación", instr:"El cliente contestó “Sí fue contratado”. Entrar a la cuenta del cliente con su correo, marcar al candidato como contratado en su vacante y revisar la conversación en Kapso." },
   contr_no:{ titulo:"😪 Dicen que no lo contrataron", instr:"El cliente contestó “No fue contratado”. Entrar a la cuenta del cliente con su correo, marcar al candidato como no contratado en su vacante y revisar la conversación en Kapso." },
