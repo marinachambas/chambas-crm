@@ -2556,6 +2556,7 @@ async function marcarSegEnviado(sub, deshacer) {
 // ---------- Seguimiento 8/15 días: respuestas a los templates de Kapso ----------
 const SEG_TPL = /^seguimiento_(8|15)dias_(aitana|ilan|bernardo)$/i;
 const CONTR_TPL_RE = /^confirmar_contratacion_(aitana|ilan|bernardo)$/i;
+const REP_TPL_RE = /^confirmar_vacante_activa_(aitana|ilan|bernardo)$/i;
 // Ilan salió de Growth (3 dic): si alguien responde a un template viejo de Ilan, le toca a Aitana
 const SEG_TPL_OWNER = { aitana:"Aitana", ilan:"Ilan", bernardo:"Berny" };
 let segResp = [], segRespState = "idle", segRespErr = "";
@@ -2576,8 +2577,9 @@ async function loadSegResp(fresh = false) {
         const conv = k.whatsapp_conversation_id, ph = normPh(k.phone_number || m.to); if (!conv || !ph) return;
         const sentSec = Number(m.timestamp) || 0;
         // confirmar contratación: un cliente puede recibir varios (uno por candidato); se guardan todos y se leen las respuestas desde el primero
-        const mc = String(tpl).match(CONTR_TPL_RE);
-        if (mc) { const id = conv + "|contr"; const e = envios[id] || (envios[id] = { conv, ph, tipo:"contr", owner:SEG_TPL_OWNER[mc[1].toLowerCase()], template:tpl, sentSec, sentAt:new Date(sentSec * 1000).toISOString(), content:"", envs:[], nombre:k.contact_name || "" });
+        const mrep = String(tpl).match(REP_TPL_RE);
+        const mc = String(tpl).match(CONTR_TPL_RE) || mrep;
+        if (mc) { const tp = mrep ? "rep" : "contr"; const id = conv + "|" + tp; const e = envios[id] || (envios[id] = { conv, ph, tipo:tp, owner:SEG_TPL_OWNER[mc[1].toLowerCase()], template:tpl, sentSec, sentAt:new Date(sentSec * 1000).toISOString(), content:"", envs:[], nombre:k.contact_name || "" });
           e.envs.push({ sentSec, content:k.content || "" }); if (sentSec < e.sentSec) { e.sentSec = sentSec; e.sentAt = new Date(sentSec * 1000).toISOString(); } e.content = e.envs.sort((a, b) => a.sentSec - b.sentSec).map(x => x.content).join(" ‖ "); return; }
         const mt = String(tpl).match(SEG_TPL); if (!mt) return;
         const tipo = mt[1] === "15" ? "seg15" : "seg8";
@@ -2772,6 +2774,28 @@ async function contrEnviado(owner, keys) {
   toast(`Listo: ${keys.length} ${keys.length === 1 ? "tarea marcada" : "tareas marcadas"} como hechas`);
 }
 let contrCsvCache = {};
+// ---------- Reportes de candidatos (no han podido contactar al reclutador): CSV por ejecutivo con confirmar_vacante_activa_* ----------
+const REP_TPL = { Aitana:"confirmar_vacante_activa_aitana", Berny:"confirmar_vacante_activa_bernardo", Ilan:"confirmar_vacante_activa_ilan" };
+// “11 escribieron y no recibieron respuesta y 8 nunca fueron contactados por el reclutador asignado”
+function resumenReportes(n) {
+  const a = n["no_reply"] || 0, b = n["t1_barrier_interview:reclutador"] || 0;
+  const fr = [];
+  if (a) fr.push([a, a === 1 ? "1 escribió y no recibió respuesta" : `${a} escribieron y no recibieron respuesta`]);
+  if (b) fr.push([b, b === 1 ? "1 nunca fue contactado por el reclutador asignado" : `${b} nunca fueron contactados por el reclutador asignado`]);
+  return fr.sort((x, y) => y[0] - x[0]).map(f => f[1]).join(" y ");
+}
+function descargarRepCsv(owner, tareas) {
+  const filas = tareas.filter(t => t.a.wa && t.nRep).map(t => ({ phone_number:"+" + String(t.a.wa).replace(/\D/g, ""), vacante:(t.vac || "").trim(), candidatos:t.candTxt }));
+  if (!filas.length) { toast("No hay vacantes para descargar"); return; }
+  const cel = v => { const x = String(v == null ? "" : v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+  const cols = ["phone_number", "vacante", "candidatos"];
+  const texto = [cols.join(","), ...filas.map(r => cols.map(c => cel(r[c])).join(","))].join("\n") + "\n";
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([texto], { type:"text/csv;charset=utf-8" }));
+  a.download = `whatsapp-reportes-candidatos-${(owner === "Berny" ? "bernardo" : owner).toLowerCase()}-${localToday()}.csv`;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  toast(`Descargado: ${filas.length} ${filas.length === 1 ? "vacante" : "vacantes"}`);
+}
+let repCsvCache = {};
 const TODO_SUBTABS = { "Seguimiento":[["seg8", "Seguimiento 8 días"], ["seg15", "Seguimiento 15 días"]] };
 
 // ---------- Criterios de pauta (Marina, 8 dic) ----------
@@ -3196,7 +3220,7 @@ FROM "user" u LEFT JOIN "user" adm ON adm.id = u."adminId" WHERE lower(u.email) 
     if (Array.isArray(p)) { const n = {}; p.forEach(x => { n[x.email] = { acc:x.acc, wa:waNum(x.lada, x.phone), tel:fmtTel(x.lada, x.phone), empresa:x.empresa || "" }; }); cancelContacts = n; render(); }
   } catch (_) { cancelContactsKey = ""; }
 }
-const QUEJAS_SQL = "WITH sig AS (\n  SELECT r.interview_id, 'no_reply' k, r.answered_at at, NULL::text txt FROM interview_reminder r\n   WHERE r.kind = 'contact_d1' AND r.answer_code = 'no_reply' AND r.answered_at > NOW() - interval '14 days'\n  UNION ALL\n  SELECT c.interview_id, a.question || ':' || a.code, c.answered_at, a.other_text FROM check_in_answer a JOIN check_in c ON c.id = a.check_in_id\n   WHERE c.answered_at > NOW() - interval '14 days'\n     AND ((a.question = 't1_barrier_interview' AND a.code = 'reclutador')\n       OR (a.question = 't1_rejected_why' AND a.code IN ('sueldo_distinto', 'ubicacion_incorrecta', 'vacante_ocupada'))\n       OR (a.question = 't2_perception' AND a.code = 'no_recomiendo'))\n),\ns2 AS (\n  SELECT COALESCE(u.\"adminId\", u.id)::text acc, v.id::text vid, COALESCE(vs.title, v.name, '') vac, sig.k, sig.at\n  FROM sig JOIN interview i ON i.id = sig.interview_id JOIN vacancy v ON v.id = i.\"vacancyId\" JOIN \"user\" u ON u.id = v.\"userId\"\n  LEFT JOIN vacancy_structured vs ON vs.vacancy_id::text = v.id::text\n  WHERE v.status = 'enable' AND v.deleted_at IS NULL AND COALESCE(v.is_external, false) = false AND v.job_type = 'traditional'\n)\nSELECT acc, json_agg(json_build_object('vid', vid, 'vac', vac, 'k', k, 'd', to_char(at AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD')))::text items\nFROM s2 GROUP BY acc";
+const QUEJAS_SQL = "WITH sig AS (\n  SELECT r.interview_id, 'no_reply' k, r.answered_at at, NULL::text txt FROM interview_reminder r\n   WHERE r.kind = 'contact_d1' AND r.answer_code = 'no_reply' AND r.answered_at > NOW() - interval '14 days'\n  UNION ALL\n  SELECT c.interview_id, a.question || ':' || a.code, c.answered_at, a.other_text FROM check_in_answer a JOIN check_in c ON c.id = a.check_in_id\n   WHERE c.answered_at > NOW() - interval '14 days'\n     AND ((a.question = 't1_barrier_interview' AND a.code = 'reclutador')\n       OR (a.question = 't1_rejected_why' AND a.code IN ('sueldo_distinto', 'ubicacion_incorrecta', 'vacante_ocupada'))\n       OR (a.question = 't2_perception' AND a.code = 'no_recomiendo'))\n),\ns2 AS (\n  SELECT COALESCE(u.\"adminId\", u.id)::text acc, v.id::text vid, COALESCE(vs.title, v.name, '') vac, sig.k, sig.at, sig.interview_id::text iid\n  FROM sig JOIN interview i ON i.id = sig.interview_id JOIN vacancy v ON v.id = i.\"vacancyId\" JOIN \"user\" u ON u.id = v.\"userId\"\n  LEFT JOIN vacancy_structured vs ON vs.vacancy_id::text = v.id::text\n  WHERE v.status = 'enable' AND v.deleted_at IS NULL AND COALESCE(v.is_external, false) = false AND v.job_type = 'traditional'\n)\nSELECT acc, json_agg(json_build_object('vid', vid, 'vac', vac, 'k', k, 'iid', iid, 'd', to_char(at AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD')))::text items\nFROM s2 GROUP BY acc";
 let quejasRows = [], quejasState = "idle";
 async function loadQuejas(fresh = false) {
   if (!mcp) { quejasState = "error"; render(); return; }
@@ -3284,8 +3308,8 @@ function todoTasks() {
     if (dias > 5 && a.usados === 0) tasks.push({ key:`pack0:${a.sid}:${inicio}`, acc:a.acc, grupo:"Cuentas $2,500", tipo:"pack0", a, dias,
       lines:[`Cliente desde ${esc(fmtShort(a.compra))} · ${a.ciclos} ${a.ciclos === 1 ? "ciclo pagado" : "ciclos pagados"} · último pago ${esc(fmtShort(inicio))} (día ${dias}) · 0 de ${a.cupo} créditos usados (ni publicó ni renovó vacantes)`] });
   });
-  // 2) Clientes con candidatos que reportan que no les contestan o con quejas (últimos 14 días)
-  quejasRows.forEach(qr => {
+  // 2) (reemplazado el 8 dic por el CSV de “Reportes de candidatos” por vacante, más abajo)
+  if (false) quejasRows.forEach(qr => {
     const ra = riskByAcc[qr.acc];
     if (!ra || noContactar[qr.acc] || /@chambas\.ai$/i.test(ra.email || "")) return;
     const pref = `quejas:${qr.acc}:`;
@@ -3514,6 +3538,25 @@ function todoTasks() {
         ...cs.filter(c => c.cand_nombre || c.cand_tel).map(c => `👤 ${esc(nombreProp(c.cand_nombre) || "Sin nombre")}${nombreDudoso(c.cand_nombre) ? ' <span class="tag orange">nombre dudoso</span>' : ""}${c.cand_tel ? " · " + esc(fmtTelCand(c.cand_tel)) : ""}`)],
       msg:o => `Hola, soy ${o} de Chambas 👋 ${n === 1 ? "Uno de tus candidatos" : n + " de tus candidatos"} de la vacante "${r.vacante}" nos ${n === 1 ? "dijo" : "dijeron"} que ya ${n === 1 ? "lo contrataste" : "los contrataste"} 🎉 ${cs.filter(c => c.cand_nombre).map(c => `${n === 1 ? "Su nombre es" : "·"} ${nombreProp(c.cand_nombre)}${c.cand_tel ? ` y su teléfono es ${fmtTelCand(c.cand_tel)}` : ""}${n === 1 ? "." : ""}`).join(" ")}${cs.some(c => c.cand_nombre) ? " " : ""}¿Nos confirmas si ${n === 1 ? "quedó" : "quedaron"}? Así actualizamos tu vacante.` });
   });
+  // 12b) Reportes de candidatos que no han podido contactar al reclutador → CSV del día (7 am) con el template confirmar_vacante_activa_*
+  // el 8 dic: todas las vacantes activas con reportes (últimos 14 días, menos los de hoy); desde el 9: los reportes del día anterior (el lunes, de viernes a domingo)
+  {
+    const porVacR = {};
+    quejasRows.forEach(qr => qr.items.forEach(it => {
+      if (!QUEJA_NOCONT.has(it.k)) return;
+      if (contrTodosHoy ? !(it.d < hoy) : !diasContr.includes(it.d)) return;
+      const v = porVacR[it.vid] || (porVacR[it.vid] = { acc:qr.acc, n:{}, dias:[], cands:new Set() }); v.n[it.k] = (v.n[it.k] || 0) + 1; v.dias.push(it.d); v.cands.add(it.iid || (it.k + it.d + v.cands.size));
+    }));
+    Object.entries(porVacR).forEach(([vid, x]) => {
+      const r = raw.find(v => v.id === vid); if (!r || r.jobType === "ai_work") return;
+      if (noContactar[r.acc] || /@chambas\.ai$/i.test(r.email || "")) return;
+      const total = x.cands.size;
+      tasks.push({ key:`reporte:${vid}:${laboral(hoy)}`, acc:r.acc, grupo:"Retro candidatos", tipo:"reporte", a:{ empresa:r.empresa, email:r.email, tel:r.tel, wa:r.wa }, peso:total, vac:r.vacante,
+        resumen:resumenReportes(x.n), nRep:total, candTxt:`${total} ${total === 1 ? "candidato" : "candidatos"}`,
+        head:`Confirmar si sigue abierta la vacante <b>${esc(r.vacante)}</b> · ${esc(r.empresa)}`,
+        lines:[`${total} ${total === 1 ? "candidato reportó" : "candidatos reportaron"}: ${esc(resumenReportes(x.n))}`] });
+    });
+  }
   // 13) Pagos fallidos: el pago no pasó y la suscripción NO se canceló → contactar (lunes a jueves)
   const ultFallo = {};
   fallidos.forEach(f => { if (!ultFallo[f.pid] || f.cuando > ultFallo[f.pid].cuando) ultFallo[f.pid] = f; });
@@ -3681,7 +3724,22 @@ function todoTasks() {
         `<b>Respondió</b> ${(x.resps || []).length > 1 ? x.resps.map(m => `“${esc(String(m.txt || "").slice(0, 120))}” (${esc(fechaHora(m.at))})`).join(" · ") : `el ${esc(fechaHora(x.replyAt))}: “${esc(String(x.reply || "(mensaje sin texto)").slice(0, 300))}”`}`,
         `<span class="muted">Le mandamos el ${esc(fechaHora(x.sentAt))} (${esc(x.template)}${(x.envs || []).length > 1 ? `, ${x.envs.length} mensajes` : ""}): “${esc(String(x.content || "").slice(0, 300))}${String(x.content || "").length > 300 ? "…" : ""}”</span>`] });
   });
-  segResp.filter(x => x.tipo !== "contr").forEach(x => {
+  // 17) Reportes de candidatos: el cliente contestó (respuesta abierta) → revisar y actualizar la vacante
+  segResp.filter(x => x.tipo === "rep").forEach(x => {
+    const ph = x.ph, r = raw.find(v => normPh(v.wa) === ph) || {};
+    const base = `represp:${x.conv}:${x.sentSec}`, d0 = todoDocs[base];
+    const key = d0 && d0.done && d0.doneAt && x.replyAt > isoDeMx(d0.doneAt) ? `${base}:${x.replyAt.slice(0, 16)}` : base;
+    const emp = r.empresa || x.nombre || "+" + ph;
+    const vacs = [...new Set([...String(x.content || "").matchAll(/tu vacante\s+"([^"]+)"/gi)].map(m => m[1].trim()))];
+    tasks.push({ key, conv:x.conv, acc:r.acc || ("tel:" + ph), fixedOwner:x.owner, grupo:"Retro candidatos", tipo:"rep_resp", peso:-(Date.now() - new Date(x.replyAt)) / 36e5,
+      asig:asignacionTicket(x.replyAt) > hoy ? hoy : asignacionTicket(x.replyAt),
+      a:{ empresa:emp, email:r.email || "", tel:r.tel || "+" + ph, wa:ph },
+      head:`Revisar la respuesta de <b>${esc(emp)}</b> sobre ${vacs.length > 1 ? "sus vacantes" : "su vacante"}${vacs.length ? ` <b>${esc(vacs.join(", "))}</b>` : ""} y actualizarla`,
+      lines:[...(r.email ? [`🔑 Entrar a la cuenta con: <b>${esc(r.email)}</b> <button class="linkbtn small" data-copymail="${esc(r.email)}">Copiar</button>`] : []),
+        `<b>Respondió</b> ${(x.resps || []).length > 1 ? x.resps.map(m => `“${esc(String(m.txt || "").slice(0, 160))}” (${esc(fechaHora(m.at))})`).join(" · ") : `el ${esc(fechaHora(x.replyAt))}: “${esc(String(x.reply || "(mensaje sin texto)").slice(0, 400))}”`}`,
+        `<span class="muted">Le mandamos el ${esc(fechaHora(x.sentAt))} (${esc(x.template)}${(x.envs || []).length > 1 ? `, ${x.envs.length} mensajes` : ""}): “${esc(String(x.content || "").slice(0, 300))}${String(x.content || "").length > 300 ? "…" : ""}”</span>`] });
+  });
+  segResp.filter(x => x.tipo !== "contr" && x.tipo !== "rep").forEach(x => {
     const ph = x.ph, r = raw.find(v => normPh(v.wa) === ph) || {};
     const base = `segresp:${x.tipo}:${x.conv}:${x.sentSec}`, d0 = todoDocs[base];
     const key = d0 && d0.done && d0.doneAt && x.replyAt > isoDeMx(d0.doneAt) ? `${base}:${x.replyAt.slice(0, 16)}` : base;
@@ -3748,6 +3806,8 @@ const TODO_TIPOS = {
   pagofallo:{ titulo:"Su pago no pasó", instr:"El cobro falló pero el cliente NO canceló su suscripción. Escribirle para que revise su método de pago o pague por transferencia. Desaparece sola cuando el cobro pasa o si cancela." },
   rec:{ titulo:"¿Te contestó el cliente?", instr:"El día hábil anterior le escribiste a estos clientes por una cancelación, un pago fallido o la retro de sus candidatos (uno por contacto). Marca si te contestaron: si no, la tarea vuelve en Reintentos para escribirles otra vez (máximo 3 mensajes en 3 días distintos)." },
   reint:{ titulo:"Volver a escribir", instr:"Estos clientes no contestaron tu mensaje anterior. Escríbeles otra vez y marca la tarea como hecha; al día siguiente te va a llegar el recordatorio de si contestaron." },
+  reporte:{ titulo:"Confirmar si sigue abierta la vacante", instr:"Vacantes con reportes de candidatos que no han podido contactar al reclutador. Se mandan por el CSV de WhatsApp con el template confirmar_vacante_activa." },
+  rep_resp:{ titulo:"💬 Respondieron sobre su vacante", instr:"El cliente contestó si su vacante sigue abierta. Revisar su respuesta en Kapso y actualizar la vacante en su cuenta: si ya se cubrió o ya no está activa, pausarla o cerrarla; si sigue abierta, pedirle que conteste a sus candidatos." },
   contr_si:{ titulo:"🥳 Confirmaron la contratación", instr:"El cliente contestó “Sí fue contratado”. Entrar a la cuenta del cliente con su correo, marcar al candidato como contratado en su vacante y revisar la conversación en Kapso." },
   contr_no:{ titulo:"😪 Dicen que no lo contrataron", instr:"El cliente contestó “No fue contratado”. Entrar a la cuenta del cliente con su correo, marcar al candidato como no contratado en su vacante y revisar la conversación en Kapso." },
   contr_area:{ titulo:"🤔 No es su área", instr:"El cliente contestó “No es mi área”. Por Kapso, averiguar con quién se puede confirmar si el candidato quedó contratado y confirmarlo con esa persona." },
@@ -4691,7 +4751,7 @@ function renderTodo(mode = "hoy") {
   };
   const subHtml = subs ? `<div class="seg2 todo-gtabs sel-${selCol}">${subs.map(([k, l]) => `<button aria-pressed="${todoSub === k}" data-todosub="${k}">${l}${subN(k)}</button>`).join("")}</div>` : "";
   // “Confirmar contratación”: no sale como tarjeta; solo como lista de clientes junto al CSV (igual que el seguimiento de 8 y 15 días)
-  show.filter(t => t.grupo === todoGrupo && (!subs || (t.tipoVista || t.tipo) === todoSub) && !(t.tipo === "contrato" && mode === "hoy")).forEach(t => { ((groups[t.grupo] ||= {})[t.tipo] ||= []).push(t); });
+  show.filter(t => t.grupo === todoGrupo && (!subs || (t.tipoVista || t.tipo) === todoSub) && !((t.tipo === "contrato" || t.tipo === "reporte") && mode === "hoy")).forEach(t => { ((groups[t.grupo] ||= {})[t.tipo] ||= []).push(t); });
   const item = t => {
     const a = t.a, d = t.d, isDone = d && d.done;
     return `<div class="todo-item${isDone ? " done" : ""}">
@@ -4724,7 +4784,27 @@ function renderTodo(mode = "hoy") {
   return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>${lineaCuentas}
     <div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>
     ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
-    ${todoGrupo === "Contrataciones" && mode === "hoy" ? (() => {
+    ${todoGrupo === "Retro candidatos" && mode === "hoy" ? (() => {
+      // CSV de WhatsApp para Kapso: uno por ejecutivo, una fila por vacante con reportes de candidatos que no pudieron contactar al reclutador
+      const abiertas = open.filter(t => t.tipo === "reporte");
+      const quienes = (TODO_FILTRO_PERSONAS.includes(todoFilter) ? [todoFilter] : EJECUTIVOS).filter(o => REP_TPL[o]);
+      repCsvCache = {};
+      const filasP = quienes.map(o => { const ts = abiertas.filter(t => t.owner === o); repCsvCache[o] = ts;
+        const env = done.filter(t => t.tipo === "reporte" && t.owner === o), nResp = open.filter(t => t.tipo === "rep_resp" && t.owner === o).length;
+        const ultEnv = env.map(t => t.d && t.d.doneAt).filter(Boolean).sort().pop();
+        if (!ts.length) return env.length ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">${tag(o === "Berny" ? "Bernardo" : o, OWNER_COLOR[o] || "gray")}
+          <span class="tag green">✓ Template enviado · ${env.length} ${env.length === 1 ? "tarea" : "tareas"}${ultEnv ? ` · ${esc(String(ultEnv).slice(11, 16))}` : ""}</span>
+          <span class="small ${nResp ? "good" : "muted"}">${nResp ? `${nResp} ${nResp === 1 ? "respuesta" : "respuestas"} abajo` : "aquí abajo te salen las respuestas en cuanto contesten"}</span></div>` : "";
+        return `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">${tag(o === "Berny" ? "Bernardo" : o, OWNER_COLOR[o] || "gray")}
+          <button class="end-btn" data-repcsv="${o}">⬇ Descargar CSV de WhatsApp · Reportes de candidatos (${ts.length} ${ts.length === 1 ? "vacante" : "vacantes"})</button>
+          <button class="btn-primary" data-repenv="${o}" ${db ? "" : "disabled"}>✓ Ya envié el template · ${ts.length} ${ts.length === 1 ? "tarea" : "tareas"}</button>
+          <span class="small muted">template: <b>${REP_TPL[o]}</b></span>
+          <div style="flex-basis:100%;margin-top:4px;padding:10px 14px;border:1px solid var(--border, #e9e9e7);border-radius:10px">
+            <div class="small muted">Vacantes a confirmar hoy con el template · ${ts.length} · al marcar “Ya envié el template” esta lista se quita y aquí abajo te salen las respuestas</div>
+            <ul style="margin:6px 0 0;padding-left:20px;line-height:1.6">${ts.slice().sort((a, b) => String(a.a.empresa).localeCompare(String(b.a.empresa)) || b.nRep - a.nRep).map(t => `<li><b>${esc(t.a.empresa || "Sin nombre")}</b> <span class="muted small">· ${t.a.wa ? "+" + esc(String(t.a.wa).replace(/\D/g, "")) : "sin WhatsApp"}</span> <span class="small">— ${esc((t.vac || "").trim())}: ${esc(t.candTxt)} (${esc(t.resumen)})</span></li>`).join("")}</ul>
+          </div></div>`; }).join("");
+      return filasP ? `<div style="margin-top:10px">${filasP}<div class="small muted" style="margin-top:6px">Una fila por vacante: phone_number (el cliente), vacante y candidatos (cuántos candidatos reportaron “no me contesta” o “el reclutador nunca me contactó”). Al marcar “Ya envié el template” la lista se quita y aquí abajo te salen las respuestas.</div></div>` : "";
+    })() : ""}${todoGrupo === "Contrataciones" && mode === "hoy" ? (() => {
       // CSV de WhatsApp para Kapso: uno por ejecutivo (cada quien manda su template)
       const abiertas = open.filter(t => t.tipo === "contrato");
       const quienes = (TODO_FILTRO_PERSONAS.includes(todoFilter) ? [todoFilter] : EJECUTIVOS).filter(o => CONTR_TPL[o]);
@@ -4774,7 +4854,7 @@ function renderTodo(mode = "hoy") {
         ${todoSub === "seg15" ? `<div class="small muted" style="margin-top:6px">Columnas: phone_number, vacante, postulados, filtros, asistencias</div>` : ""}${segListaClientes(pendEnv, todoSub)}</div>`;
     })() : ""}${diagC}
     ${!db ? `<div class="note">En esta vista no se pueden guardar tareas.</div>` : ""}
-    ${html || (todoGrupo === "Contrataciones" && mode === "hoy" && todoFilter !== "done" ? `<div class="small muted" style="margin-top:14px">Todavía no hay respuestas al template. En cuanto un cliente conteste, aquí te sale su tarea.</div>` : `<div class="state"><b>${todoFilter === "done" ? "Todavía no hay tareas hechas" : "No hay tareas pendientes"}</b></div>`)}
+    ${html || ((todoGrupo === "Contrataciones" || todoGrupo === "Retro candidatos") && mode === "hoy" && todoFilter !== "done" ? `<div class="small muted" style="margin-top:14px">Todavía no hay respuestas al template. En cuanto un cliente conteste, aquí te sale su tarea.</div>` : `<div class="state"><b>${todoFilter === "done" ? "Todavía no hay tareas hechas" : "No hay tareas pendientes"}</b></div>`)}
     <div class="foot">Las tareas se generan con los datos del CRM y cada cuenta se queda con su ejecutivo (Bernardo, Aitana o Ilan) y las cuentas nuevas van con quien tenga menos cuentas activas; facturas y tickets van con el ejecutivo de la cuenta · los upsells los atiende Moy · clic en el nombre para reasignar · al marcar la casilla queda como hecha para todo el equipo</div>`;
 }
 
@@ -6387,6 +6467,8 @@ document.addEventListener("click", e => {
   const sev_ = t.closest("[data-segenv]"); if (sev_) { marcarSegEnviado(sev_.dataset.segenv, false); return; }
   const seu_ = t.closest("[data-segenvundo]"); if (seu_) { marcarSegEnviado(seu_.dataset.segenvundo, true); return; }
   { const cm = t.closest("[data-copymail]"); if (cm) { try { navigator.clipboard.writeText(cm.dataset.copymail); toast("Correo copiado"); } catch (_) {} return; } }
+  { const rc = t.closest("[data-repcsv]"); if (rc) { descargarRepCsv(rc.dataset.repcsv, repCsvCache[rc.dataset.repcsv] || []); return; } }
+  { const re_ = t.closest("[data-repenv]"); if (re_) { const ts = repCsvCache[re_.dataset.repenv] || []; if (ts.length && confirm(`¿Marcar como hechas ${ts.length} ${ts.length === 1 ? "tarea" : "tareas"} de reportes de candidatos?`)) contrEnviado(re_.dataset.repenv, ts.map(x => x.key)); return; } }
   { const cc = t.closest("[data-contrcsv]"); if (cc) { descargarContrCsv(cc.dataset.contrcsv, contrCsvCache[cc.dataset.contrcsv] || []); return; } }
   { const ce = t.closest("[data-contrenv]"); if (ce) { const ts = contrCsvCache[ce.dataset.contrenv] || []; if (ts.length && confirm(`¿Marcar como hechas ${ts.length} ${ts.length === 1 ? "tarea" : "tareas"} de confirmar contratación?`)) contrEnviado(ce.dataset.contrenv, ts.map(x => x.key)); return; } }
   const scv_ = t.closest("[data-segcsv]"); if (scv_) { descargarSegCsv(scv_.dataset.segcsv); return; }
