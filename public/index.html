@@ -2753,7 +2753,8 @@ const nombreDudoso = x => { const t = String(x || "").trim(); const letras = t.r
 const CONTR_TPL = { Aitana:"confirmar_contratacion_aitana", Berny:"confirmar_contratacion_bernardo", Ilan:"confirmar_contratacion_ilan" };
 function filasContrCsv(tareas) {
   const out = [];
-  tareas.forEach(t => (t.cands || []).forEach(c => { if (!t.a.wa) return; out.push({ phone_number:"+" + String(t.a.wa).replace(/\D/g, ""), vacante:(t.vac || "").trim(), candidato:nombreProp(c.cand_nombre) || "", telefono_candidato:fmtTelCand(c.cand_tel) || "", empresa:t.a.empresa || "" }); }));
+  // sin nombre o sin teléfono del candidato no se manda (el mensaje saldría con “-”); esos se avisan aparte
+  tareas.forEach(t => (t.cands || []).forEach(c => { if (!t.a.wa || !c.cand_nombre || !c.cand_tel) return; out.push({ phone_number:"+" + String(t.a.wa).replace(/\D/g, ""), vacante:(t.vac || "").trim(), candidato:nombreProp(c.cand_nombre) || "", telefono_candidato:fmtTelCand(c.cand_tel) || "", empresa:t.a.empresa || "" }); }));
   return out;
 }
 function descargarContrCsv(owner, tareas) {
@@ -4734,6 +4735,7 @@ function renderTodo(mode = "hoy") {
         if (!ts.length) return env.length ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">${tag(o === "Berny" ? "Bernardo" : o, OWNER_COLOR[o] || "gray")}
           <span class="tag green">✓ Template enviado · ${env.length} ${env.length === 1 ? "tarea" : "tareas"}${ultEnv ? ` · ${esc(String(ultEnv).slice(11, 16))}` : ""}</span>
           <span class="small ${nResp ? "good" : "muted"}">${nResp ? `${nResp} ${nResp === 1 ? "respuesta" : "respuestas"} abajo` : "aquí abajo te salen las respuestas en cuanto contesten"}</span></div>` : "";
+        const sinDatos = ts.flatMap(t => (t.cands || []).filter(c => !c.cand_nombre || !c.cand_tel).map(() => `${t.a.empresa} (${(t.vac || "").trim()})`));
         const dud = ts.flatMap(t => (t.cands || []).filter(c => c.cand_nombre !== undefined && nombreDudoso(c.cand_nombre)).map(c => `“${c.cand_nombre || "vacío"}” (${t.a.empresa})`));
         return `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">${tag(o === "Berny" ? "Bernardo" : o, OWNER_COLOR[o] || "gray")}
           <button class="end-btn" data-contrcsv="${o}" ${n ? "" : "disabled"}>⬇ Descargar CSV de WhatsApp · Confirmar contratación (${n} ${n === 1 ? "candidato" : "candidatos"})</button>
@@ -4743,6 +4745,7 @@ function renderTodo(mode = "hoy") {
             <div class="small muted">Clientes a contactar hoy con el template · ${ts.length} ${ts.length === 1 ? "cliente" : "clientes"} · al marcar “Ya envié el template” esta lista se quita y aquí abajo te salen las respuestas</div>
             <ul style="margin:6px 0 0;padding-left:20px;line-height:1.6">${ts.slice().sort((a, b) => String(a.a.empresa).localeCompare(String(b.a.empresa))).map(t => `<li><b>${esc(t.a.empresa || "Sin nombre")}</b> <span class="muted small">· ${t.a.wa ? "+" + esc(String(t.a.wa).replace(/\D/g, "")) : "sin WhatsApp"}</span> <span class="small">— ${esc((t.vac || "").trim())}: ${(t.cands || []).map(c => esc(nombreProp(c.cand_nombre) || "sin nombre")).join(", ") || (t.cands || []).length + " candidato(s)"}</span></li>`).join("")}</ul>
           </div>
+          ${sinDatos.length ? `<div class="small" style="flex-basis:100%"><span class="tag red">${sinDatos.length} sin nombre ni teléfono del candidato</span> <span class="muted">${esc(sinDatos.join(" · "))} — no van en el CSV (son de hace más de 60 días); si quieres contactarlos, escríbeles a mano</span></div>` : ""}
           ${dud.length ? `<div class="small" style="flex-basis:100%"><span class="tag orange">⚠️ ${dud.length} ${dud.length === 1 ? "nombre se ve mal capturado" : "nombres se ven mal capturados"}</span> <span class="muted">${esc(dud.join(" · "))} — corrígelo en el CSV antes de mandarlo</span></div>` : ""}</div>`; }).join("");
       return filasP ? `<div style="margin-top:10px">${filasP}<div class="small muted" style="margin-top:6px">Una fila por candidato: phone_number (el cliente), vacante, candidato y telefono_candidato. Al marcar “Ya envié el template” la lista se quita y aquí abajo te salen las respuestas al template.</div></div>` : "";
     })() : ""}${subHtml}${todoGrupo === "Seguimiento" && mode === "hoy" ? (() => {
