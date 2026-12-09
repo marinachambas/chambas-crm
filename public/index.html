@@ -3676,7 +3676,8 @@ function todoTasks() {
         : tipo === "contr_no" ? `Marcar como no contratado${cands.length ? ` a <b>${esc(cands.join(", "))}</b>` : ""} en la cuenta de <b>${esc(emp)}</b>`
         : tipo === "contr_area" ? `Averiguar con quién confirmar la contratación${cands.length ? ` de <b>${esc(cands.join(", "))}</b>` : ""} · <b>${esc(emp)}</b>`
         : `Revisar la respuesta de <b>${esc(emp)}</b> a la confirmación de contratación`,
-      lines:[`<b>Respondió</b> ${(x.resps || []).length > 1 ? x.resps.map(m => `“${esc(String(m.txt || "").slice(0, 120))}” (${esc(fechaHora(m.at))})`).join(" · ") : `el ${esc(fechaHora(x.replyAt))}: “${esc(String(x.reply || "(mensaje sin texto)").slice(0, 300))}”`}`,
+      lines:[...(tipo === "contr_si" || tipo === "contr_no" ? [`🔑 Entrar a la cuenta con: <b>${esc(r.email || "(no encontré el correo de esta cuenta)")}</b>${r.email ? ` <button class="linkbtn small" data-copymail="${esc(r.email)}">Copiar</button>` : ""}`] : []),
+        `<b>Respondió</b> ${(x.resps || []).length > 1 ? x.resps.map(m => `“${esc(String(m.txt || "").slice(0, 120))}” (${esc(fechaHora(m.at))})`).join(" · ") : `el ${esc(fechaHora(x.replyAt))}: “${esc(String(x.reply || "(mensaje sin texto)").slice(0, 300))}”`}`,
         `<span class="muted">Le mandamos el ${esc(fechaHora(x.sentAt))} (${esc(x.template)}${(x.envs || []).length > 1 ? `, ${x.envs.length} mensajes` : ""}): “${esc(String(x.content || "").slice(0, 300))}${String(x.content || "").length > 300 ? "…" : ""}”</span>`] });
   });
   segResp.filter(x => x.tipo !== "contr").forEach(x => {
@@ -3746,9 +3747,9 @@ const TODO_TIPOS = {
   pagofallo:{ titulo:"Su pago no pasó", instr:"El cobro falló pero el cliente NO canceló su suscripción. Escribirle para que revise su método de pago o pague por transferencia. Desaparece sola cuando el cobro pasa o si cancela." },
   rec:{ titulo:"¿Te contestó el cliente?", instr:"El día hábil anterior le escribiste a estos clientes por una cancelación, un pago fallido o la retro de sus candidatos (uno por contacto). Marca si te contestaron: si no, la tarea vuelve en Reintentos para escribirles otra vez (máximo 3 mensajes en 3 días distintos)." },
   reint:{ titulo:"Volver a escribir", instr:"Estos clientes no contestaron tu mensaje anterior. Escríbeles otra vez y marca la tarea como hecha; al día siguiente te va a llegar el recordatorio de si contestaron." },
-  contr_si:{ titulo:"🥳 Confirmaron la contratación", instr:"El cliente contestó “Sí fue contratado”. Entrar a la cuenta del cliente y marcar al candidato como contratado en su vacante." },
-  contr_no:{ titulo:"😪 Dicen que no lo contrataron", instr:"El cliente contestó “No fue contratado”. Entrar a la cuenta del cliente y marcar al candidato como no contratado en su vacante." },
-  contr_area:{ titulo:"🤔 No es su área", instr:"El cliente contestó “No es mi área”. Averiguar con quién se puede confirmar si el candidato quedó contratado (pedirle al cliente el contacto de la persona que lleva las contrataciones) y confirmarlo con esa persona." },
+  contr_si:{ titulo:"🥳 Confirmaron la contratación", instr:"El cliente contestó “Sí fue contratado”. Entrar a la cuenta del cliente con su correo, marcar al candidato como contratado en su vacante y revisar la conversación en Kapso." },
+  contr_no:{ titulo:"😪 Dicen que no lo contrataron", instr:"El cliente contestó “No fue contratado”. Entrar a la cuenta del cliente con su correo, marcar al candidato como no contratado en su vacante y revisar la conversación en Kapso." },
+  contr_area:{ titulo:"🤔 No es su área", instr:"El cliente contestó “No es mi área”. Por Kapso, averiguar con quién se puede confirmar si el candidato quedó contratado y confirmarlo con esa persona." },
   contr_otro:{ titulo:"💬 Respondieron a la confirmación de contratación", instr:"El cliente contestó con otro mensaje. Leerlo en Kapso y darle seguimiento." },
   contrato:{ titulo:"Confirmar contratación con el cliente", instr:"Candidatos que ayer dijeron que ya los contrataron (el lunes, los de viernes, sábado y domingo). Sale de lunes a viernes a las 7 am. Confirmar con el cliente si de verdad quedaron contratados. La lista completa está en Insights › Contratados." },
   upsell:{ titulo:"Ofrecer el paquete de $2,500", instr:"Clientes que pagan por vacante y: tienen una vacante con más de 40 postulados en sus primeros 10 días, o han publicado más de una vacante con nosotros y tienen una vacante con buen rendimiento (semáforo verde). Ofrecerles el paquete de 5 vacantes por $2,500." },
@@ -4688,7 +4689,8 @@ function renderTodo(mode = "hoy") {
     return `<span class="n" title="WhatsApps en el CSV de hoy">${segCsvN(k)}</span>${tareas ? `<span class="n" style="color:#0f7b6c" title="clientes que respondieron">· ${tareas} ${tareas === 1 ? "respuesta" : "respuestas"}</span>` : ""}`;
   };
   const subHtml = subs ? `<div class="seg2 todo-gtabs sel-${selCol}">${subs.map(([k, l]) => `<button aria-pressed="${todoSub === k}" data-todosub="${k}">${l}${subN(k)}</button>`).join("")}</div>` : "";
-  show.filter(t => t.grupo === todoGrupo && (!subs || (t.tipoVista || t.tipo) === todoSub)).forEach(t => { ((groups[t.grupo] ||= {})[t.tipo] ||= []).push(t); });
+  // “Confirmar contratación”: no sale como tarjeta; solo como lista de clientes junto al CSV (igual que el seguimiento de 8 y 15 días)
+  show.filter(t => t.grupo === todoGrupo && (!subs || (t.tipoVista || t.tipo) === todoSub) && !(t.tipo === "contrato" && mode === "hoy")).forEach(t => { ((groups[t.grupo] ||= {})[t.tipo] ||= []).push(t); });
   const item = t => {
     const a = t.a, d = t.d, isDone = d && d.done;
     return `<div class="todo-item${isDone ? " done" : ""}">
@@ -4737,6 +4739,10 @@ function renderTodo(mode = "hoy") {
           <button class="end-btn" data-contrcsv="${o}" ${n ? "" : "disabled"}>⬇ Descargar CSV de WhatsApp · Confirmar contratación (${n} ${n === 1 ? "candidato" : "candidatos"})</button>
           <button class="btn-primary" data-contrenv="${o}" ${db ? "" : "disabled"}>✓ Ya envié el template · ${ts.length} ${ts.length === 1 ? "tarea" : "tareas"}</button>
           <span class="small muted">template: <b>${CONTR_TPL[o]}</b></span>
+          <div style="flex-basis:100%;margin-top:4px;padding:10px 14px;border:1px solid var(--border, #e9e9e7);border-radius:10px">
+            <div class="small muted">Clientes a contactar hoy con el template · ${ts.length} ${ts.length === 1 ? "cliente" : "clientes"} · al marcar “Ya envié el template” esta lista se quita y aquí abajo te salen las respuestas</div>
+            <ul style="margin:6px 0 0;padding-left:20px;line-height:1.6">${ts.slice().sort((a, b) => String(a.a.empresa).localeCompare(String(b.a.empresa))).map(t => `<li><b>${esc(t.a.empresa || "Sin nombre")}</b> <span class="muted small">· ${t.a.wa ? "+" + esc(String(t.a.wa).replace(/\D/g, "")) : "sin WhatsApp"}</span> <span class="small">— ${esc((t.vac || "").trim())}: ${(t.cands || []).map(c => esc(nombreProp(c.cand_nombre) || "sin nombre")).join(", ") || (t.cands || []).length + " candidato(s)"}</span></li>`).join("")}</ul>
+          </div>
           ${dud.length ? `<div class="small" style="flex-basis:100%"><span class="tag orange">⚠️ ${dud.length} ${dud.length === 1 ? "nombre se ve mal capturado" : "nombres se ven mal capturados"}</span> <span class="muted">${esc(dud.join(" · "))} — corrígelo en el CSV antes de mandarlo</span></div>` : ""}</div>`; }).join("");
       return filasP ? `<div style="margin-top:10px">${filasP}<div class="small muted" style="margin-top:6px">Una fila por candidato: phone_number (el cliente), vacante, candidato y telefono_candidato. Al marcar “Ya envié el template” la lista se quita y aquí abajo te salen las respuestas al template.</div></div>` : "";
     })() : ""}${subHtml}${todoGrupo === "Seguimiento" && mode === "hoy" ? (() => {
@@ -4765,7 +4771,7 @@ function renderTodo(mode = "hoy") {
         ${todoSub === "seg15" ? `<div class="small muted" style="margin-top:6px">Columnas: phone_number, vacante, postulados, filtros, asistencias</div>` : ""}${segListaClientes(pendEnv, todoSub)}</div>`;
     })() : ""}${diagC}
     ${!db ? `<div class="note">En esta vista no se pueden guardar tareas.</div>` : ""}
-    ${html || `<div class="state"><b>${todoFilter === "done" ? "Todavía no hay tareas hechas" : "No hay tareas pendientes"}</b></div>`}
+    ${html || (todoGrupo === "Contrataciones" && mode === "hoy" && todoFilter !== "done" ? `<div class="small muted" style="margin-top:14px">Todavía no hay respuestas al template. En cuanto un cliente conteste, aquí te sale su tarea.</div>` : `<div class="state"><b>${todoFilter === "done" ? "Todavía no hay tareas hechas" : "No hay tareas pendientes"}</b></div>`)}
     <div class="foot">Las tareas se generan con los datos del CRM y cada cuenta se queda con su ejecutivo (Bernardo, Aitana o Ilan) y las cuentas nuevas van con quien tenga menos cuentas activas; facturas y tickets van con el ejecutivo de la cuenta · los upsells los atiende Moy · clic en el nombre para reasignar · al marcar la casilla queda como hecha para todo el equipo</div>`;
 }
 
@@ -6377,6 +6383,7 @@ document.addEventListener("click", e => {
   const kok = t.closest("[data-knok]"); if (kok) { const id = kok.dataset.knok, sel = document.querySelector(`[data-knquien="${id}"]`), quien = (sel && sel.value) || ""; try { localStorage.setItem("crm_autor", quien); } catch (_) {} cambiarNota(id, { estado:"cambio", hechoPor:quien, hechoAt:hoyMx() }); toast(`Pasó a Cambios · resuelto por ${quien}`); return; }
   const sev_ = t.closest("[data-segenv]"); if (sev_) { marcarSegEnviado(sev_.dataset.segenv, false); return; }
   const seu_ = t.closest("[data-segenvundo]"); if (seu_) { marcarSegEnviado(seu_.dataset.segenvundo, true); return; }
+  { const cm = t.closest("[data-copymail]"); if (cm) { try { navigator.clipboard.writeText(cm.dataset.copymail); toast("Correo copiado"); } catch (_) {} return; } }
   { const cc = t.closest("[data-contrcsv]"); if (cc) { descargarContrCsv(cc.dataset.contrcsv, contrCsvCache[cc.dataset.contrcsv] || []); return; } }
   { const ce = t.closest("[data-contrenv]"); if (ce) { const ts = contrCsvCache[ce.dataset.contrenv] || []; if (ts.length && confirm(`¿Marcar como hechas ${ts.length} ${ts.length === 1 ? "tarea" : "tareas"} de confirmar contratación?`)) contrEnviado(ce.dataset.contrenv, ts.map(x => x.key)); return; } }
   const scv_ = t.closest("[data-segcsv]"); if (scv_) { descargarSegCsv(scv_.dataset.segcsv); return; }
