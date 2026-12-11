@@ -1290,7 +1290,6 @@ const SLACK_SERVER = "Slack", SLACK_CHANNEL = "C08DP2PPUAJ", CANCEL_DAYS = 90;
 let cancels = [], cancelByPay = {}, cancelByEmail = {}, cancelState = "idle", cancelErr = "";
 // carga todo lo que necesita el To-do (también se usa en segundo plano para las alertas de Slack)
 function cargarTodo() {
-  if (typeof loadComKapso === "function") setTimeout(() => loadComKapso(), 0);
   if (segRespState === "idle" && kapsoState !== "loading") loadSegResp();
   if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPautaInfo(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals();
 }
@@ -3288,8 +3287,8 @@ const OTRAS_GRUPOS = ["Otras tareas"];
 // orden de prioridad (3.6): 1. Soporte · 2. Atención a cliente · 3. Revenue · 4. Vacantes · 5. Facturación
 const TODO_MACROS = [
   ["Soporte", ["Soporte"]],
-  ["Atención a cliente", ["Seguimiento", "Recordatorios", "Reintentos"]],
-  ["Revenue", ["Cancelaciones", "Pagos fallidos", "Upsells", "Reactivaciones"]],
+  ["Atención a cliente", ["Seguimiento", "Reintentos"]],
+  ["Revenue", ["Cancelaciones", "Pagos fallidos", "Upsells", "Reactivaciones", "Recordatorios"]],
   ["Vacantes", ["Cuentas $2,500", "Sin postulaciones", "Decisión de pauta", "Retro candidatos", "Contrataciones"]],
   ["Facturación", ["Factura"]],
   ["Vambe", VAMBE_CATS],
@@ -5659,7 +5658,10 @@ let contactos = {};
 const COM_CAT = { pagofallo:"Pagos fallidos", pack0:"Cuentas $2,500 sin publicar", quejas:"Retro candidatos", seg8:"Seguimiento 8 días", seg10:"Seguimiento 8 días", seg15:"Seguimiento 15 días", seg8r:"Seguimiento 8 días", seg15r:"Seguimiento 15 días", cancel6:"Cancelaciones", fac_sol:"Datos de factura", upsell:"Upsells", react:"Reactivaciones", contrato:"Contrataciones" };
 const MAX_INTENTOS = 3;
 // tipos de mensaje que generan recordatorio "¿te contestó?" (y reintentos): cancelaciones, pagos fallidos y retro de candidatos
-const REC_TIPOS = new Set(["cancel6", "pagofallo", "quejas"]);
+const REC_TIPOS = new Set(["cancel6", "pagofallo", "upsell", "react"]); // (3.7) Revenue: se escriben a mano por WhatsApp
+// (3.7) plantillas que se mandan por Kapso (CSV): aquí la tasa de respuesta y el “feeling” se leen solos de Kapso
+const TPL_SEG = [["contr", "Contrataciones", /^confirmar_contratacion_/i], ["rep", "Reportes de candidatos", /^confirmar_vacante_activa_/i], ["seg8", "Seguimiento 8 días", /^seguimiento_8dias_/i], ["seg15", "Seguimiento 15 días", /^seguimiento_15dias_/i]];
+const tipoDeTpl = n => (TPL_SEG.find(x => x[2].test(n)) || [null])[0];
 // guarda que se le escribió al cliente (al marcar como hecha una tarea de mensaje o un reintento)
 async function registrarContacto(tk, owner) {
   if (!db || !tk) return;
@@ -5685,57 +5687,6 @@ async function responderContacto(ids, resp) {
   contactos = { ...contactos, [id]:doc }; render();
   try { await db.collection("contactos").doc(id).set(doc); } catch (_) { contactos = { ...contactos, [id]:prev }; render(); toast("No se guardó"); return; }
   const k = `rec:${id}`; if (todoDocs[k] && !todoDocs[k].done) todoToggle(k, true);
-}
-// ---------- (3.7) Respuestas automáticas desde Kapso ----------
-// Para cada mensaje registrado sin respuesta (últimos 30 días) se revisa la conversación del cliente en Kapso (número de Soporte):
-// · si le escribimos por Kapso (hay un mensaje nuestro entre 12 h antes y 12 h después de marcar la tarea) y el cliente contestó después → se llena solo (mismo día / otro día)
-// · si le escribimos por Kapso y no ha contestado al cierre del siguiente día hábil → se marca solo como “no contestó” (y entra a Reintentos)
-// · si NO se le escribió por Kapso (WhatsApp personal, llamada…) y tampoco hay respuesta en Kapso → recordatorio “¿te contestó?”
-let comK = {}, comKState = "idle", comKUlt = 0;
-async function loadComKapso() {
-  if (!mcp || !db || comKState === "loading" || kapsoState !== "ok") return;
-  if (Date.now() - comKUlt < 10 * 60 * 1000 && comKState === "ok") return;
-  comKState = "loading"; comKUlt = Date.now();
-  const lim = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
-  const pend = Object.entries(contactos).filter(([, c]) => !c.respuesta && c.tel && String(c.at).slice(0, 10) >= lim);
-  const mxToIso = at => { const t = String(at).replace(" ", "T"); return new Date(t.length <= 16 ? t + ":00-06:00" : t + "-06:00").toISOString(); };
-  const hoy = localToday();
-  const nuevos = {};
-  let i = 0;
-  const worker = async () => { while (i < pend.length) { const [id, c] = pend[i++];
-    const ph = normPh(c.tel), atIso = mxToIso(c.at), atMs = new Date(atIso).getTime();
-    const k = kapso[ph];
-    // sin ninguna conversación en Kapso con actividad después del mensaje → no hay nada que revisar ahí
-    // sin conversación en Kapso en los últimos 30 días → no se le escribió por ahí
-    if (!k || !(k.convs || []).length) { nuevos[id] = { estado:"fuera" }; continue; }
-    try {
-      const r = await mcp.callTool(KAPSO_SERVER, "list_whatsapp_messages", { phone_number_id:KAPSO_SUPPORT_ID, conversation_phone_number:ph, since:new Date(atMs - 12 * 36e5).toISOString(), limit:100 }, { cache:{ staleTime:10 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
-      let p = r.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
-      const ms = (Array.isArray(p && p.data) ? p.data : []).map(m => ({ dir:(m.kapso && m.kapso.direction) || (m.from ? "inbound" : "outbound"), t:(Number(m.timestamp) || 0) * 1000 })).sort((a, b) => a.t - b.t);
-      const out = ms.find(m => m.dir === "outbound" && m.t >= atMs - 12 * 36e5 && m.t <= atMs + 12 * 36e5);
-      const desde = out ? Math.min(out.t, atMs) : atMs;
-      const inb = ms.find(m => m.dir === "inbound" && m.t > desde);
-      if (inb) { const d = ymd(new Date(new Date(inb.t).toLocaleString("en-US", { timeZone:"America/Mexico_City" }))); nuevos[id] = { estado:"resp", respAt:d + " " + new Date(inb.t).toLocaleTimeString("es-MX", { timeZone:"America/Mexico_City", hour:"2-digit", minute:"2-digit", hour12:false }), mismo:d === String(c.at).slice(0, 10) }; }
-      else if (out) nuevos[id] = { estado:"kapso" };
-      else nuevos[id] = { estado:"fuera" };
-    } catch (_) { nuevos[id] = { estado:"error" }; }
-  } };
-  await Promise.all([worker(), worker()]);
-  comK = { ...comK, ...nuevos }; comKState = "ok";
-  // se guarda la respuesta automática (una sola vez; si alguien ya la había marcado a mano, se respeta)
-  for (const [id, x] of Object.entries(nuevos)) {
-    const c = contactos[id]; if (!c || c.respuesta) continue;
-    let resp = null, respAt = null;
-    if (x.estado === "resp") { resp = x.mismo ? "mismo" : "si"; respAt = x.respAt; }
-    else if (x.estado === "kapso") { const lim2 = laboral(ymd(new Date(new Date(String(c.at).slice(0, 10) + "T12:00:00").getTime() + 864e5))); if (lim2 < hoy) { resp = "no"; respAt = hoyMx(); } }
-    if (!resp) continue;
-    const doc = { ...c, respuesta:resp, respAt, auto:"kapso" };
-    contactos = { ...contactos, [id]:doc };
-    try { await db.collection("contactos").doc(id).set(doc); } catch (_) {}
-    const kr = Object.keys(todoDocs).find(kk => kk.startsWith("rec:") && kk.slice(4).split(",").includes(id));
-    if (kr && !todoDocs[kr].done) { try { await todoToggle(kr, true); } catch (_) {} }
-  }
-  render();
 }
 // ---------- (3.7) Plantillas de Kapso: qué dicen, a cuántos se mandaron y cuántos respondieron ----------
 let comTpl = null, comTplState = "idle", comTplKey = "", comTplTxt = {};
@@ -5775,11 +5726,8 @@ function tareasComunicacion(hoy) {
   // 1) recordatorios: al siguiente día hábil (lunes a viernes) preguntar si contestó.
   // Desde Growth 3.4: solo mensajes de cancelaciones, pagos fallidos y retro de candidatos, y uno por contacto (si le escribiste varias veces, sale una sola tarea)
   const porContacto = new Map();
-  // (3.7) todos los tipos de mensaje; solo si NO se le escribió por Kapso (si fue por Kapso, la respuesta se llena sola)
-  // mientras no se ha revisado Kapso no sale; si Kapso no se pudo leer, sale el recordatorio como antes
-  const limK = ymd(new Date(Date.now() - 30 * 864e5));
-  const recOk = c => { if (!c.tel || String(c.at).slice(0, 10) < limK || kapsoState === "error" || comKState === "error") return true; const x = comK[c.id]; return x ? (x.estado === "fuera" || x.estado === "error") : false; };
-  lista.filter(c => !c.respuesta && COM_CAT[c.tipo] && recOk(c)).sort((a, b) => String(a.at).localeCompare(String(b.at))).forEach(c => {
+  // (3.7) solo mensajes de Revenue que se escriben a mano por WhatsApp: cancelaciones, pagos fallidos, upsells y reactivaciones
+  lista.filter(c => !c.respuesta && REC_TIPOS.has(c.tipo)).sort((a, b) => String(a.at).localeCompare(String(b.at))).forEach(c => {
     const asig = laboral(ymd(new Date(new Date(String(c.at).slice(0, 10) + "T12:00:00").getTime() + 864e5)));
     if (asig > hoy) return;
     const k = c.tel || c.acc || String(c.email || "").toLowerCase() || c.id;
@@ -5815,87 +5763,154 @@ function comCliente(acc, email, tel) {
   return { total:cs.length, conResp:resp.length, si:si.length, pct:resp.length ? Math.round(si.length / resp.length * 100) : null };
 }
 let comRange = "30";
-// detalle por ejecutivo: cuántos mensajes mandó, cómo (Kapso o fuera), cuántos contestaron, cuántos siguen sin saberse, y sus plantillas
-function tablaEjecutivos(cs, tiempo, fmtT, pct) {
-  const porE = {}; cs.forEach(c => { (porE[c.owner || "—"] ||= []).push(c); });
-  const tpls = Array.isArray(comTpl) ? comTpl : [];
-  const filas = Object.entries(porE).map(([o, arr]) => {
-    const r = arr.filter(c => c.respuesta), s = r.filter(c => c.respuesta !== "no");
-    const auto = arr.filter(c => c.auto === "kapso").length, fuera = arr.filter(c => (comK[c.id] || {}).estado === "fuera" || (c.respuesta && c.auto !== "kapso")).length;
-    const t = s.length ? s.reduce((x, c) => x + tiempo(c), 0) / s.length : null;
-    const tp = tpls.filter(e => ejecDeTpl(e.tpl) === o && !e.fallo);
-    const tpN = new Set(tp.map(e => e.tpl + "|" + e.ph)).size;
-    const tpR = new Set(tp.filter(e => tplRespondio(e)).map(e => e.tpl + "|" + e.ph)).size;
-    return { o, n:arr.length, r:r.length, s:s.length, sin:arr.length - r.length, auto, fuera, t, tpN, tpR };
-  }).sort((a, b) => b.n - a.n);
-  const nom = o => o === "Berny" ? "Bernardo" : o;
-  return `<div class="rsec"><div class="rsec-h">Por ejecutivo</div><div class="tablewrap"><table style="min-width:900px"><thead><tr><th><button>Ejecutivo</button></th><th class="num"><button>Mensajes</button></th><th class="num"><button>Contestaron</button></th><th class="num"><button>No contestaron</button></th><th class="num"><button>Sin saber</button></th><th class="num"><button>% contesta</button></th><th class="num"><button>Tardan</button></th><th class="num"><button>Respuesta leída de Kapso</button></th><th class="num"><button>Plantillas enviadas</button></th><th class="num"><button>Respondieron plantilla</button></th></tr></thead><tbody>${filas.map(x => `<tr><td>${x.o === "—" ? "—" : tag(nom(x.o), OWNER_COLOR[x.o] || "gray")}</td><td class="num">${x.n}</td><td class="num">${x.s}</td><td class="num">${x.r - x.s}</td><td class="num">${x.sin ? `<span class="low">${x.sin}</span>` : 0}</td><td class="num"><b class="${x.r && x.s / x.r >= 0.6 ? "good" : x.r && x.s / x.r < 0.35 ? "zero" : "low"}">${pct(x.s, x.r)}</b></td><td class="num">${fmtT(x.t)}</td><td class="num">${x.auto}</td><td class="num">${x.tpN}</td><td class="num">${x.tpN ? `${x.tpR} <span class="muted small">(${pct(x.tpR, x.tpN)})</span>` : "—"}</td></tr>`).join("") || '<tr><td colspan="10" class="muted small">Sin datos todavía</td></tr>'}</tbody></table></div>
-    <div class="small muted" style="margin-top:4px">“Respuesta leída de Kapso” = mensajes cuya respuesta se llenó sola porque la conversación fue por Kapso · plantillas = las que llevan el nombre del ejecutivo al final (…_aitana, …_bernardo, …_ilan)</div></div>`;
-}
-// ¿el cliente respondió después de esa plantilla? (último mensaje del cliente en esa conversación de Kapso, posterior al envío)
+// ¿el cliente escribió en esa conversación de Kapso después de recibir la plantilla? (último mensaje del cliente, posterior al envío)
 const tplRespondio = e => { const k = kapso[e.ph]; if (!k) return false; const cs = k.convs || []; const cv = e.conv && cs.some(c => c.id === e.conv) ? cs.filter(c => c.id === e.conv) : cs; return cv.some(c => new Date(c.at).getTime() > e.t + 1000); };
-function tablaPlantillas(desde) {
-  if (comTplState === "loading" && !comTpl) return `<div class="rsec"><div class="rsec-h">Por plantilla</div><div class="small muted">Leyendo las plantillas enviadas desde Kapso…</div></div>`;
-  if (comTplState === "error" && !comTpl) return `<div class="rsec"><div class="rsec-h">Por plantilla</div><div class="small muted">No se pudieron leer las plantillas de Kapso ahorita.</div></div>`;
-  const env = (comTpl || []).filter(e => !e.fallo);
-  const porT = {}; env.forEach(e => { (porT[e.tpl] ||= []).push(e); });
-  const pct = (a, b) => b ? Math.round(a / b * 100) + "%" : "—";
-  const filas = Object.entries(porT).map(([n, arr]) => {
-    const dest = new Set(arr.map(e => e.ph)), resp = new Set(arr.filter(tplRespondio).map(e => e.ph));
-    const ult = Math.max(...arr.map(e => e.t));
-    return { n, envios:arr.length, dest:dest.size, resp:resp.size, ult, o:ejecDeTpl(n), info:comTplTxt[n] || null, fallos:(comTpl || []).filter(e => e.tpl === n && e.fallo).length };
-  }).sort((a, b) => b.dest - a.dest);
-  const nom = o => o === "Berny" ? "Bernardo" : o;
-  const fd = t => { const d = new Date(t); return isNaN(d) ? "" : fmtShort(ymd(new Date(d.toLocaleString("en-US", { timeZone:"America/Mexico_City" })))); };
-  return `<div class="rsec"><div class="rsec-h">Por plantilla <span class="muted small" style="font-weight:400">· enviadas desde Kapso (número de Soporte)${desde === "0000" ? " · últimos 90 días" : ""}</span></div><div class="tablewrap"><table style="min-width:900px"><thead><tr><th><button>Plantilla · qué dice</button></th><th><button>Ejecutivo</button></th><th class="num"><button>Se mandó a</button></th><th class="num"><button>Respondieron</button></th><th class="num"><button>% responde</button></th><th class="num"><button>Último envío</button></th></tr></thead><tbody>${filas.map(x => `<tr>
-      <td style="max-width:520px"><details><summary><b>${esc(x.n)}</b></summary><div class="small" style="white-space:pre-wrap;margin-top:6px;padding:8px 10px;background:var(--hover);border-radius:6px">${x.info ? esc(x.info.txt) : '<span class="muted">No encontré el texto de esta plantilla en Kapso</span>'}${x.info && x.info.botones.length ? `<div style="margin-top:6px">${x.info.botones.map(b => tag(b, "gray")).join(" ")}</div>` : ""}</div></details></td>
-      <td>${x.o ? tag(nom(x.o), OWNER_COLOR[x.o] || "gray") : '<span class="muted small">—</span>'}</td>
-      <td class="num">${x.dest} ${x.dest === 1 ? "cliente" : "clientes"}${x.envios !== x.dest ? `<div class="vs">${x.envios} envíos</div>` : ""}${x.fallos ? `<div class="vs zero">${x.fallos} fallidos</div>` : ""}</td>
-      <td class="num">${x.resp}</td>
-      <td class="num"><b class="${x.dest && x.resp / x.dest >= 0.6 ? "good" : x.dest && x.resp / x.dest < 0.35 ? "zero" : "low"}">${pct(x.resp, x.dest)}</b></td>
-      <td class="num small">${esc(fd(x.ult))}</td></tr>`).join("") || '<tr><td colspan="6" class="muted small">No se mandaron plantillas en este periodo</td></tr>'}</tbody></table></div>
-    <div class="small muted" style="margin-top:4px">Pica el nombre para ver el texto · “se mandó a” = clientes distintos · “respondieron” = el cliente escribió en esa conversación de Kapso después de recibir la plantilla</div></div>`;
+// ---------- (3.7) Comunicación ----------
+// 1) Plantillas por Kapso (contrataciones, reportes, seguimiento 8 y 15 días): tasa de respuesta y “feeling” de lo que contestan, leídos de Kapso
+// 2) Mensajes de Revenue escritos a mano (cancelaciones, pagos fallidos, upsells, reactivaciones): lo que marcan en el recordatorio “¿te contestó?”
+let feel = {}, feelCorriendo = false;
+const FEEL_CATS = [["agradece", "Agradecen el seguimiento", "green"], ["confirma", "Responden normal / confirman", "blue"], ["duda", "Preguntan o piden ayuda", "gray"], ["reclamo", "Reclaman", "orange"], ["queja", "Se quejan del servicio o de los candidatos", "red"], ["enojo", "Se enojan", "red"], ["baja", "Quieren cancelar o darse de baja", "red"]];
+const FEEL_PROMPT = `Eres analista de atención a clientes de ChambasAI (bolsa de trabajo por WhatsApp en México). Un cliente (empresa que publica vacantes) respondió a un mensaje automático nuestro. Clasifica su respuesta.
+Devuelve SOLO JSON: {"sent":"positivo|neutral|negativo","cats":[...]} donde cats es una lista con una o más de estas claves:
+- "agradece": da las gracias o valora el seguimiento
+- "confirma": contesta de forma normal, confirma información (sí/no, ya contraté, sigue abierta, etc.)
+- "duda": hace una pregunta o pide ayuda
+- "reclamo": reclama algo puntual (no le llegan candidatos, algo no funcionó, cobro)
+- "queja": se queja del servicio, de la plataforma o de la calidad de los candidatos
+- "enojo": tono molesto, grosero o enojado
+- "baja": quiere cancelar, darse de baja o que ya no le escribamos`;
+// (3.7) los números salen de los broadcasts de Kapso (lo mismo que se ve en Kapso › Broadcasts): enviados, leídos, respondieron y fallidos
+let comBc = null, comBcState = "idle", comBcKey = "", bcResp = {}, bcRespState = "idle", bcRespKey = "";
+async function loadComBc(desde) {
+  if (!mcp || comBcState === "loading") return;
+  if (comBcKey === desde && comBcState === "ok") return;
+  comBcState = "loading"; comBcKey = desde;
+  const since = (desde === "0000" ? new Date(Date.now() - 90 * 864e5) : new Date(desde + "T00:00:00-06:00")).toISOString();
+  const out = [];
+  try {
+    for (let page = 1; page <= 20; page++) {
+      const r = await mcp.callTool(KAPSO_SERVER, "list_whatsapp_broadcasts", { phone_number_id:KAPSO_SUPPORT_ID, created_after:since, per_page:100, page }, { cache:{ staleTime:5 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
+      let p = r.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
+      const data = Array.isArray(p && p.data) ? p.data : [];
+      data.forEach(b => { const n = (b.template && b.template.name) || ""; const tipo = tipoDeTpl(n); if (!tipo || b.status === "draft" || (b.phone_number_id && String(b.phone_number_id) !== KAPSO_SUPPORT_ID)) return;
+        out.push({ id:b.id, tpl:n, tipo, o:ejecDeTpl(n), at:b.created_at, dia:ymd(new Date(new Date(b.created_at).toLocaleString("en-US", { timeZone:"America/Mexico_City" }))), sent:+b.sent_count || 0, read:+b.read_count || 0, resp:+b.responded_count || 0, fail:+b.failed_count || 0, deliv:+b.delivered_count || 0, total:+b.total_recipients || 0, txt:(b.template && b.template.text) || "", botones:(b.template && b.template.buttons) || [] }); });
+      if (data.length < 100) break;
+    }
+    comBc = out; comBcState = "ok";
+  } catch (e) { comBcState = "error"; }
+  render();
+}
+// respuestas de cada broadcast (destinatarios con responded_at) → se lee qué contestaron para clasificar cómo reaccionan
+async function loadBcResp() {
+  if (!mcp || !Array.isArray(comBc) || bcRespState === "loading") return;
+  const key = comBc.map(b => b.id + ":" + b.resp).join(","); if (key === bcRespKey) return;
+  bcRespState = "loading"; bcRespKey = key;
+  const opt = { cache:{ staleTime:10 * 60 * 1000, gcTime:24 * 3600 * 1000 } };
+  const lst = p => { let q = p; if (typeof q === "string") { try { q = JSON.parse(q); } catch (_) {} } return q || {}; };
+  const pend = [];
+  for (const b of comBc.filter(x => x.resp > 0)) {
+    try {
+      for (let page = 1; page <= 5; page++) {
+        const q = lst((await mcp.callTool(KAPSO_SERVER, "list_whatsapp_broadcast_recipients", { id:b.id, per_page:100, page }, opt)).payload);
+        const data = Array.isArray(q.data) ? q.data : [];
+        data.filter(x => x.responded_at).forEach(x => { const id = b.id + "|" + normPh(x.phone_number); if (!bcResp[id]) pend.push({ id, b, ph:normPh(x.phone_number), at:x.responded_at, sentAt:x.sent_at || b.at }); });
+        if (data.length < 100) break;
+      }
+    } catch (_) {}
+  }
+  let i = 0;
+  const worker = async () => { while (i < pend.length) { const x = pend[i++];
+    try {
+      const t0 = new Date(x.sentAt).getTime();
+      const r = await mcp.callTool(KAPSO_SERVER, "list_whatsapp_messages", { phone_number_id:KAPSO_SUPPORT_ID, conversation_phone_number:x.ph, direction:"inbound", since:new Date(t0).toISOString(), limit:20 }, opt);
+      const p = lst(r.payload);
+      const ms = (Array.isArray(p.data) ? p.data : []).map(m => ({ t:(Number(m.timestamp) || 0) * 1000, txt:(m.kapso && m.kapso.content) || (m.text && m.text.body) || (m.button && m.button.text) || (m.interactive && m.interactive.button_reply && m.interactive.button_reply.title) || "" })).filter(m => m.t > t0 && m.t < t0 + 3 * 864e5).sort((a, b) => a.t - b.t);
+      bcResp[x.id] = { tipo:x.b.tipo, o:x.b.o, t:new Date(x.at).getTime(), sentT:t0, txt:ms.map(m => m.txt).filter(Boolean).join(" · ").slice(0, 800) };
+    } catch (_) { bcResp[x.id] = { tipo:x.b.tipo, o:x.b.o, t:new Date(x.at).getTime(), sentT:new Date(x.sentAt).getTime(), txt:"" }; }
+  } };
+  await Promise.all([worker(), worker()]);
+  bcRespState = "ok"; render();
+  clasificarFeel();
+}
+async function clasificarFeel() {
+  if (feelCorriendo || !sample || !db) return;
+  const pend = Object.entries(bcResp).filter(([id, x]) => x.txt && !feel[id.replace(/[^\w|:-]/g, "")]);
+  if (!pend.length) return;
+  feelCorriendo = true;
+  for (const [id, x] of pend.slice(0, 60)) {
+    const fid = id.replace(/[^\w|:-]/g, "");
+    try {
+      const out = await sample.json(`${FEEL_PROMPT}\n\nRESPUESTA DEL CLIENTE:\n${x.txt}`, { modelTier:"quick" });
+      const cats = (Array.isArray(out && out.cats) ? out.cats : []).filter(c => FEEL_CATS.some(f => f[0] === c));
+      const doc = { sent:["positivo", "neutral", "negativo"].includes(out && out.sent) ? out.sent : "neutral", cats:cats.length ? cats : ["confirma"], txt:x.txt.slice(0, 500), at:hoyMx() };
+      feel = { ...feel, [fid]:doc };
+      try { await db.collection("resp_feel").doc(fid).set(doc); } catch (_) {}
+    } catch (e) { if (e && e.code === "rate_limited") break; }
+  }
+  feelCorriendo = false; render();
 }
 function renderComunicacion() {
   const hoy = localToday();
   const desde = comRange === "semana" ? lunesDe(hoy) : comRange === "30" ? ymd(new Date(Date.now() - 29 * 864e5)) : "0000";
-  setTimeout(() => { loadComKapso(); loadComTpl(desde); }, 0);
-  const cs = Object.entries(contactos).map(([id, c]) => ({ id, ...c })).filter(c => String(c.at).slice(0, 10) >= desde);
-  const resp = cs.filter(c => c.respuesta), si = resp.filter(c => c.respuesta !== "no"), no = resp.filter(c => c.respuesta === "no");
-  const tiempo = c => c.respuesta === "mismo" ? 0 : diasHabiles(String(c.at).slice(0, 10), String(c.respAt || c.at).slice(0, 10)) || 1;
-  const prom = si.length ? si.reduce((s, c) => s + tiempo(c), 0) / si.length : null;
-  const pct = (a, b) => b ? Math.round(a / b * 100) + "%" : "—";
-  const cadenas = {}; cs.forEach(c => { (cadenas[c.chain] ||= []).push(c); });
-  const sinResp = Object.values(cadenas).filter(arr => arr.filter(c => c.respuesta === "no").length >= MAX_INTENTOS || (arr.every(c => c.respuesta === "no") && new Set(arr.map(c => String(c.at).slice(0, 10))).size >= MAX_INTENTOS)).length;
-  const fmtT = d => d == null ? "—" : d < 0.5 ? "el mismo día" : `${(Math.round(d * 10) / 10).toLocaleString("es-MX")} ${d === 1 ? "día" : "días"}`;
-  const kp = (l, v, sub, col = "var(--text)") => `<div class="tk-kpi" style="cursor:default"><div class="tk-kl">${l}</div><div class="tk-kv" style="color:${col}">${v}</div>${sub ? `<div class="small muted">${sub}</div>` : ""}</div>`;
-  const tabla = (titulo, grupos, etiqueta) => { const rows = Object.entries(grupos).map(([k, arr]) => { const r = arr.filter(c => c.respuesta), s = r.filter(c => c.respuesta !== "no"); const t = s.length ? s.reduce((x, c) => x + tiempo(c), 0) / s.length : null; return { k, n:arr.length, r:r.length, s:s.length, t }; }).sort((a, b) => (b.r ? b.s / b.r : -1) - (a.r ? a.s / a.r : -1));
-    return `<div class="rsec"><div class="rsec-h">${titulo}</div><div class="tablewrap"><table style="min-width:640px"><thead><tr><th><button>${etiqueta}</button></th><th class="num"><button>Mensajes</button></th><th class="num"><button>Contestaron</button></th><th class="num"><button>No contestaron</button></th><th class="num"><button>% contesta</button></th><th class="num"><button>Tardan en contestar</button></th></tr></thead><tbody>${rows.map(x => `<tr><td>${esc(x.k)}</td><td class="num">${x.n}</td><td class="num">${x.s}</td><td class="num">${x.r - x.s}</td><td class="num"><b class="${x.r && x.s / x.r >= 0.6 ? "good" : x.r && x.s / x.r < 0.35 ? "zero" : "low"}">${pct(x.s, x.r)}</b></td><td class="num">${fmtT(x.t)}</td></tr>`).join("") || '<tr><td colspan="6" class="muted small">Sin datos todavía</td></tr>'}</tbody></table></div></div>`; };
-  const porCat = {}; cs.forEach(c => { (porCat[COM_CAT[c.tipo] || c.tipo] ||= []).push(c); });
-  const porEje = {}; cs.forEach(c => { (porEje[c.owner || "—"] ||= []).push(c); });
-  const porCli = {}; Object.entries(contactos).forEach(([, c]) => { const k = c.acc || c.email || c.tel; (porCli[k] ||= { empresa:c.empresa || c.email, arr:[] }).arr.push(c); });
-  const clis = Object.values(porCli).map(x => { const r = x.arr.filter(c => c.respuesta), s = r.filter(c => c.respuesta !== "no"); return { ...x, n:x.arr.length, r:r.length, s:s.length }; }).filter(x => x.r >= 2);
-  const peores = clis.filter(x => x.s / x.r < 0.5).sort((a, b) => a.s / a.r - b.s / b.r || b.r - a.r).slice(0, 15);
-  const mejores = clis.filter(x => x.s / x.r >= 0.5).sort((a, b) => b.s / b.r - a.s / a.r || b.r - a.r).slice(0, 15);
-  const lCli = arr => arr.map(x => `<tr><td>${esc(x.empresa || "—")}</td><td class="num">${x.n}</td><td class="num">${x.s} de ${x.r}</td><td class="num"><b>${pct(x.s, x.r)}</b></td></tr>`).join("") || '<tr><td colspan="4" class="muted small">Sin datos todavía</td></tr>';
+  setTimeout(() => { loadComBc(desde); loadBcResp(); }, 0);
   const chips = [["semana", "Esta semana"], ["30", "Últimos 30 días"], ["todo", "Todo"]].map(([k, l]) => `<button class="rchip${comRange === k ? " on" : ""}" data-comr="${k}">${l}</button>`).join("");
+  const pct = (a, b) => b ? Math.round(a / b * 100) + "%" : "—";
+  const colP = (a, b) => !b ? "" : a / b >= 0.6 ? "good" : a / b < 0.35 ? "zero" : "low";
+  const nom = o => o === "Berny" ? "Bernardo" : o;
+  const fmtT = d => { if (d == null) return "—"; if (d < 0.5) return "el mismo día"; const r = Math.round(d * 10) / 10; return `${r.toLocaleString("es-MX")} ${r === 1 ? "día" : "días"}`; };
+  const tsMx = t => ymd(new Date(new Date(t).toLocaleString("en-US", { timeZone:"America/Mexico_City" })));
+  // ---- 1) plantillas por Kapso (broadcasts)
+  let sec1;
+  if (!Array.isArray(comBc)) sec1 = `<div class="small muted" style="margin-top:8px">${comBcState === "error" ? "No se pudieron leer los broadcasts de Kapso ahorita." : "Leyendo los broadcasts de Kapso…"}</div>`;
+  else {
+    const bcs = comBc.filter(b => b.dia >= desde);
+    const resps = Object.entries(bcResp).filter(([id]) => bcs.some(b => id.startsWith(b.id + "|"))).map(([id, x]) => ({ ...x, f:feel[id.replace(/[^\w|:-]/g, "")] }));
+    const stats = (arr, rs) => { const sum = k => arr.reduce((t, b) => t + b[k], 0); const ts = rs.filter(x => x.t && x.sentT); const fl = rs.filter(x => x.f); const cnt = k => fl.filter(x => x.f.cats.includes(k)).length;
+      return { nb:arr.length, sent:sum("sent"), read:sum("read"), resp:sum("resp"), fail:sum("fail"), t:ts.length ? ts.reduce((s, x) => s + (x.t - x.sentT), 0) / ts.length / 864e5 : null, fl:fl.length, pos:fl.filter(x => x.f.sent === "positivo").length, neg:fl.filter(x => x.f.sent === "negativo").length, cnt }; };
+    const feelHtml = st => !st.fl ? '<span class="muted small">—</span>' : `<div class="small" style="line-height:1.8">${FEEL_CATS.map(([k, l, c]) => st.cnt(k) ? `<span class="tag ${c}" title="${esc(l)}">${esc(l)}: ${st.cnt(k)}</span>` : "").join(" ")}</div><div class="vs" style="text-align:left">😊 ${st.pos} · 😐 ${st.fl - st.pos - st.neg} · 😠 ${st.neg} de ${st.fl} respuestas leídas</div>`;
+    const filaE = (lbl, st) => `<tr><td>${lbl}</td><td class="num">${st.nb}</td><td class="num">${st.sent}</td><td class="num">${st.read} <span class="muted small">(${pct(st.read, st.sent)})</span></td><td class="num">${st.resp}</td><td class="num"><b class="${colP(st.resp, st.sent)}">${pct(st.resp, st.sent)}</b></td><td class="num">${st.fail ? `<span class="zero">${st.fail}</span>` : 0}</td><td class="num">${fmtT(st.t)}</td><td>${feelHtml(st)}</td></tr>`;
+    const headE = `<thead><tr><th><button>Plantilla</button></th><th class="num"><button>Broadcasts</button></th><th class="num"><button>Enviados</button></th><th class="num"><button>Leídos</button></th><th class="num"><button>Respondieron</button></th><th class="num"><button>% responde</button></th><th class="num"><button>Fallidos</button></th><th class="num"><button>Tardan</button></th><th><button>Cómo reaccionan</button></th></tr></thead>`;
+    const tarjetas = TPL_SEG.map(([k, l]) => {
+      const arr = bcs.filter(b => b.tipo === k), rs = resps.filter(x => x.tipo === k), st = stats(arr, rs);
+      const ult = arr.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
+      const porE = ["Aitana", "Berny", "Ilan"].map(o => { const a2 = arr.filter(b => b.o === o); return a2.length ? filaE(`<code>${esc(a2[0].tpl)}</code> ${tag(nom(o), OWNER_COLOR[o] || "gray")}`, stats(a2, rs.filter(x => x.o === o))) : ""; }).join("");
+      const dias = [...new Set(arr.map(b => b.dia))].sort();
+      const porDia = dias.map(d => { const a2 = arr.filter(b => b.dia === d); const s2 = stats(a2, []); const fallo = a2.filter(b => b.sent === 0 && b.fail > 0); return `<div>${esc(fechaLarga(d))}: <b>${s2.sent}</b> ${s2.sent === 1 ? "mensaje" : "mensajes"} (${["Aitana", "Berny", "Ilan"].map(o => { const n = a2.filter(b => b.o === o).reduce((t, b) => t + b.sent, 0); return n ? `${nom(o)} ${n}` : ""; }).filter(Boolean).join(", ") || "—"}) · ${s2.resp} respondieron${fallo.length ? ` · <span class="zero">${fallo.map(b => `el broadcast de ${nom(b.o)} falló completo (${b.fail} destinatarios)`).join("; ")}</span>` : s2.fail ? ` · <span class="zero">${s2.fail} ${s2.fail === 1 ? "fallido" : "fallidos"}</span>` : ""}</div>`; }).join("");
+      const neg = rs.filter(x => x.f && x.f.sent === "negativo" && x.txt).slice(0, 3);
+      return `<div class="rsec"><div class="rsec-h">${esc(l)} <span class="muted small" style="font-weight:400">· ${st.sent} enviados · ${st.read} leídos (${pct(st.read, st.sent)}) · <b>${st.resp}</b> respondieron · <b class="${colP(st.resp, st.sent)}">${pct(st.resp, st.sent)}</b>${st.fail ? ` · <span class="zero">${st.fail} fallidos</span>` : ""}</span></div>
+        <details style="margin:4px 0 8px"><summary class="small">Qué dice la plantilla que usamos ahorita</summary><div class="small" style="white-space:pre-wrap;margin-top:6px;padding:8px 10px;background:var(--hover);border-radius:6px">${ult && ult.txt ? esc(ult.txt) : '<span class="muted">No se mandó en este periodo</span>'}${ult && ult.botones.length ? `<div style="margin-top:6px">${ult.botones.map(b => tag(b, "gray")).join(" ")}</div>` : ""}</div>${ult ? `<div class="vs" style="text-align:left">Último envío: <code>${esc(ult.tpl)}</code>, ${esc(fmtShort(ult.dia))}. Es la misma para Aitana, Bernardo e Ilan; solo cambia el nombre de quien escribe.</div>` : ""}</details>
+        <div style="margin-bottom:6px"><span class="small muted">Cómo reaccionan:</span> ${feelHtml(st)}</div>
+        <div class="tablewrap"><table style="min-width:980px">${headE}<tbody>${porE || '<tr><td colspan="9" class="muted small">No se mandó en este periodo</td></tr>'}${porE ? filaE("<b>Total</b>", st) : ""}</tbody></table></div>
+        ${porDia ? `<details style="margin-top:6px"><summary class="small">Por día</summary><div class="small" style="margin-top:4px;line-height:1.7">${porDia}</div></details>` : ""}
+        ${neg.length ? `<div class="small" style="margin-top:6px"><span class="muted">Respuestas negativas:</span>${neg.map(x => `<div style="margin-top:3px">“${esc(String(x.txt).slice(0, 220))}” <span class="muted">— ${esc(nom(x.o) || "")}</span></div>`).join("")}</div>` : ""}</div>`;
+    }).join("");
+    const tot = stats(bcs, resps);
+    sec1 = `<div class="tk-grid" style="margin-top:12px">
+        <div class="tk-kpi" style="cursor:default"><div class="tk-kl">Enviados</div><div class="tk-kv">${tot.sent}</div><div class="small muted">${tot.nb} broadcasts${tot.fail ? ` · ${tot.fail} fallidos` : ""}</div></div>
+        <div class="tk-kpi" style="cursor:default"><div class="tk-kl">Leídos</div><div class="tk-kv">${pct(tot.read, tot.sent)}</div><div class="small muted">${tot.read} de ${tot.sent}</div></div>
+        <div class="tk-kpi" style="cursor:default"><div class="tk-kl">Respondieron</div><div class="tk-kv" style="color:#0f7b6c">${pct(tot.resp, tot.sent)}</div><div class="small muted">${tot.resp} de ${tot.sent}</div></div>
+        <div class="tk-kpi" style="cursor:default"><div class="tk-kl">Positivas</div><div class="tk-kv" style="color:#0f7b6c">${pct(tot.pos, tot.fl)}</div><div class="small muted">${tot.pos} de ${tot.fl} respuestas leídas</div></div>
+        <div class="tk-kpi" style="cursor:default"><div class="tk-kl">Negativas</div><div class="tk-kv" style="color:#e03e3e">${pct(tot.neg, tot.fl)}</div><div class="small muted">${tot.neg} de ${tot.fl} · ${tot.cnt("queja")} quejas · ${tot.cnt("reclamo")} reclamos · ${tot.cnt("enojo")} enojados</div></div>
+      </div>${comBcState === "loading" || bcRespState === "loading" || feelCorriendo ? `<div class="small muted" style="margin-top:6px">Leyendo respuestas en Kapso y clasificando cómo reaccionan…</div>` : ""}${tarjetas}`;
+  }
+  // ---- 2) Revenue a mano
+  const cs = Object.entries(contactos).map(([id, c]) => ({ id, ...c })).filter(c => REC_TIPOS.has(c.tipo) && String(c.at).slice(0, 10) >= desde);
+  const tiempo = c => c.respuesta === "mismo" ? 0 : diasHabiles(String(c.at).slice(0, 10), String(c.respAt || c.at).slice(0, 10)) || 1;
+  const fila = (lbl, arr) => { const r = arr.filter(c => c.respuesta), s = r.filter(c => c.respuesta !== "no"); const t = s.length ? s.reduce((x, c) => x + tiempo(c), 0) / s.length : null;
+    return `<tr><td>${lbl}</td><td class="num">${arr.length}</td><td class="num">${s.length}</td><td class="num">${r.length - s.length}</td><td class="num">${arr.length - r.length ? `<span class="low">${arr.length - r.length}</span>` : 0}</td><td class="num"><b class="${colP(s.length, r.length)}">${pct(s.length, r.length)}</b></td><td class="num">${fmtT(t)}</td></tr>`; };
+  const head = l => `<thead><tr><th><button>${l}</button></th><th class="num"><button>Mensajes</button></th><th class="num"><button>Contestaron</button></th><th class="num"><button>No contestaron</button></th><th class="num"><button>Sin saber</button></th><th class="num"><button>% contesta</button></th><th class="num"><button>Tardan</button></th></tr></thead>`;
+  const porTipo = [...REC_TIPOS].map(t => { const arr = cs.filter(c => c.tipo === t); return arr.length ? fila(esc(COM_CAT[t]), arr) : ""; }).join("");
+  const porEje = [...new Set(cs.map(c => c.owner || "—"))].map(o => fila(o === "—" ? "—" : tag(nom(o), OWNER_COLOR[o] || "gray"), cs.filter(c => (c.owner || "—") === o))).join("");
+  const porEjeTipo = [...new Set(cs.map(c => c.owner || "—"))].map(o => [...REC_TIPOS].map(t => { const arr = cs.filter(c => (c.owner || "—") === o && c.tipo === t); return arr.length ? fila(`${o === "—" ? "—" : tag(nom(o), OWNER_COLOR[o] || "gray")} <span class="small">${esc(COM_CAT[t])}</span>`, arr) : ""; }).join("")).join("");
+  const sec2 = `<div class="rsec"><div class="rsec-h">Por tipo</div><div class="tablewrap"><table style="min-width:760px">${head("Tipo de mensaje")}<tbody>${porTipo || '<tr><td colspan="7" class="muted small">Sin mensajes en este periodo</td></tr>'}</tbody></table></div></div>
+    <div class="rsec"><div class="rsec-h">Por ejecutivo</div><div class="tablewrap"><table style="min-width:760px">${head("Ejecutivo")}<tbody>${porEje || '<tr><td colspan="7" class="muted small">Sin mensajes en este periodo</td></tr>'}</tbody></table></div>
+    ${porEjeTipo ? `<details style="margin-top:6px"><summary class="small">Ver por ejecutivo y tipo</summary><div class="tablewrap" style="margin-top:6px"><table style="min-width:760px">${head("Ejecutivo · tipo")}<tbody>${porEjeTipo}</tbody></table></div></details>` : ""}</div>`;
   return `<div class="tk-head">${chips}</div>
-    <div class="tk-grid" style="margin-top:12px">
-      ${kp("Mensajes enviados", cs.length, `${cs.length - resp.length} sin saber todavía`)}
-      ${kp("Contestaron", pct(si.length, resp.length), `${si.length} de ${resp.length}`, "#0f7b6c")}
-      ${kp("No contestaron", pct(no.length, resp.length), `${no.length} de ${resp.length}`, "#e03e3e")}
-      ${kp("Tardan en contestar", fmtT(prom), "promedio de los que contestaron")}
-      ${kp("Contestan el mismo día", pct(si.filter(c => c.respuesta === "mismo").length, si.length), "de los que contestaron")}
-      ${kp("Sin respuesta tras 3 intentos", sinResp, "ya no se les vuelve a escribir", "#e03e3e")}
-    </div>
-    ${tablaPlantillas(desde)}
-    ${tablaEjecutivos(cs, tiempo, fmtT, pct)}
-    ${tabla("Por tipo de mensaje", porCat, "Tipo de mensaje")}
-    <div class="prog-grid">
-      <div class="rsec"><div class="rsec-h">Clientes que casi no contestan</div><div class="tablewrap"><table><thead><tr><th><button>Cliente</button></th><th class="num"><button>Mensajes</button></th><th class="num"><button>Contestó</button></th><th class="num"><button>%</button></th></tr></thead><tbody>${lCli(peores)}</tbody></table></div></div>
-      <div class="rsec"><div class="rsec-h">Clientes que sí contestan</div><div class="tablewrap"><table><thead><tr><th><button>Cliente</button></th><th class="num"><button>Mensajes</button></th><th class="num"><button>Contestó</button></th><th class="num"><button>%</button></th></tr></thead><tbody>${lCli(mejores)}</tbody></table></div></div>
-    </div>
-    <div class="foot">Cada vez que alguien marca como hecha una tarea de mensaje a cliente, se guarda el mensaje · si se le escribió por Kapso, la respuesta se llena sola con lo que contestó el cliente en Kapso (si no contesta al cierre del siguiente día hábil, cuenta como “no contestó”) · si no se le escribió por Kapso, al siguiente día hábil le llega un recordatorio “¿te contestó?” · si no contestó, la tarea vuelve en Reintentos (máximo ${MAX_INTENTOS} mensajes en ${MAX_INTENTOS} días distintos) · “tardan en contestar” = días hábiles entre el mensaje y la respuesta, según lo que marcan en el recordatorio · clientes con al menos 2 respuestas registradas</div>`;
+    <h3 style="margin:18px 0 0">1. Plantillas por Kapso</h3><div class="small muted">Contrataciones, reportes de candidatos y seguimiento de 8 y 15 días · se leen solas de Kapso</div>
+    ${sec1}
+    <h3 style="margin:26px 0 0">2. Revenue · mensajes a mano por WhatsApp</h3><div class="small muted">Cancelaciones, pagos fallidos, upsells y reactivaciones · se llena con lo que cada ejecutivo marca en el recordatorio “¿te contestó?” (Revenue › Recordatorios)</div>
+    ${sec2}
+    <div class="foot">Plantillas: solo broadcasts mandados desde el número de Soporte (no cuenta envíos sueltos desde el inbox); enviados, leídos, respondieron y fallidos son los mismos números de Kapso › Broadcasts · % responde = respondieron ÷ enviados · “cómo reaccionan” lo clasifica Claude leyendo lo que contestaron en los 3 días siguientes (una respuesta puede tener varias etiquetas) · en “Todo” se ven los últimos 90 días · Revenue: “tardan” = días hábiles entre el mensaje y la respuesta, según lo que marcan en el recordatorio</div>`;
 }
 
 // ---------- Pagos fallidos (avisos "Pago de vacante fallido" de Slack + plan de créditos con pago vencido) ----------
@@ -6559,6 +6574,7 @@ async function initDb() {
   db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; render(); }, () => {});
   db.collection("renov_fecha").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); renovFechas = n; render(); }, () => {});
   db.collection("ro_2500").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); ro2500 = n; render(); }, () => {});
+  db.collection("resp_feel").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); feel = n; render(); }, () => {});
   db.collection("man_tareas").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); manTareas = n; syncOtrasGrupos(); render(); }, () => {});
   db.collection("ro_tareas").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); roTareas = n; render(); }, () => {});
   db.collection("ro_done").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); roDone = n; render(); }, () => {});
