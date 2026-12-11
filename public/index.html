@@ -3284,18 +3284,28 @@ function pickCuenta() {
 let todoDocs = {}, todoFilter = "all", todoGrupo = "Cuentas $2,500";
 // ventanas de “Otro tipo de tarea” que se crean desde #tareas (se llenan con los nombres que pone Marina)
 const OTRAS_GRUPOS = ["Otras tareas"];
+// orden de prioridad (3.6): 1. Soporte · 2. Atención a cliente · 3. Revenue · 4. Vacantes · 5. Facturación
 const TODO_MACROS = [
-  ["Vacantes", ["Cuentas $2,500", "Sin postulaciones", "Decisión de pauta", "Retro candidatos", "Contrataciones"]],
-  ["Revenue", ["Cancelaciones", "Pagos fallidos", "Upsells", "Reactivaciones"]],
-  ["Atención a cliente", ["Seguimiento", "Recordatorios", "Reintentos"]],
   ["Soporte", ["Soporte"]],
+  ["Atención a cliente", ["Seguimiento", "Recordatorios", "Reintentos"]],
+  ["Revenue", ["Cancelaciones", "Pagos fallidos", "Upsells", "Reactivaciones"]],
+  ["Vacantes", ["Cuentas $2,500", "Sin postulaciones", "Decisión de pauta", "Retro candidatos", "Contrataciones"]],
   ["Facturación", ["Factura"]],
   ["Vambe", VAMBE_CATS],
   ["Otras", OTRAS_GRUPOS],
 ];
 const TODO_GRUPOS = TODO_MACROS.flatMap(m => m[1]);
-const macroDe = g => (TODO_MACROS.find(m => m[1].includes(g)) || TODO_MACROS[0])[0];
-let todoMacro = "Vacantes";
+const macroDe = g => (TODO_MACROS.find(m => m[1].includes(g)) || TODO_MACROS.find(m => m[0] === "Vacantes"))[0];
+const MACRO_PRIO = { "Soporte":1, "Atención a cliente":2, "Revenue":3, "Vacantes":4, "Facturación":5 };
+let todoMacro = "Soporte";
+// (3.6) cómo se cuentan las tareas: lo que se manda por CSV (contrataciones, reportes de candidatos) cuenta como UNA tarea
+// por persona y por día, porque el broadcast se manda una sola vez; cada respuesta al broadcast ya cuenta como tarea aparte
+const TIPOS_CSV = new Set(["contrato", "reporte"]);
+function nTareas(arr) {
+  let n = 0; const csv = new Set();
+  arr.forEach(t => { if (TIPOS_CSV.has(t.tipo)) csv.add(t.tipo + "|" + (t.owner || ownerOf(t) || "") + "|" + (t.diaR || diaTarea(t))); else n++; });
+  return n + csv.size;
+}
 function todoTasks() {
   const tasks = [];
   const hoy = localToday();
@@ -3873,6 +3883,8 @@ const ownerOf = t => {
   if (t.manual) return t.fixedOwner; // tareas asignadas a mano en #tareas: siempre con quien se asignó
   // Ilan salió de Growth: cualquier tarea que tuviera, o que estuviera apartada para él sin asignar, pasa a Aitana
   if (d && ((d.owner === "Ilan" && (creadaDe(d) || "") < F_V34) || (!d.owner && d.sinAsignar))) return "Aitana";
+  // (3.6) tickets abiertos de un teléfono que es de una cuenta: siempre con el ejecutivo de esa cuenta
+  if (t.tipo === "ticket" && !(d && d.done)) { const tac = t.acc && !String(t.acc).startsWith("tel:") ? t.acc : (t.a && t.a.wa ? tkOwner(normPh(t.a.wa)).acc : null); const e = tac ? ejecDeCuenta(tac) : null; if (e && EJECUTIVOS.includes(e)) return e; }
   // una tarea ya asignada se queda con quien la tiene: Aitana empieza en limpio, sin nada que haya dejado Rodrigo
   if (d && d.owner && (t.fixedOwner || ejecValido(d.owner))) return d.owner;
   // facturas: hasta el 6 dic por reparto; desde el 7 dic con el ejecutivo de la cuenta (Bernardo, Aitana o Ilan)
@@ -4740,21 +4752,31 @@ function renderTodo(mode = "hoy") {
   // Ayer / Esta semana: solo lo que sigue sin hacer
   const show = rango ? open.filter(t => (todoFilter === "all" || t.owner === todoFilter) && soloMoy(t))
     : todoFilter === "done" ? done.filter(soloMoy) : open.filter(t => (todoFilter === "all" || t.owner === todoFilter) && soloMoy(t));
-  const cntO = o => open.filter(t => t.owner === o && (t.tipo !== "vambe" || o === "Moy")).length;
+  // CSV de seguimiento 8 / 15 días de hoy que siguen sin mandarse: 1 tarea por persona y por CSV
+  const segCsvPend = (o) => {
+    const hoy = localToday();
+    if (rango || mode === "atr" || !esDiaHab(hoy) || !segSnap || segSnapDia !== hoy) return 0;
+    let n = 0;
+    ["seg8", "seg15"].forEach(k => { const pref = `segenv:${k}:${hoy}:`; const ows = new Set((segSnap[k] || []).filter(x => !todoDocs[pref + segEnvId(x)] && (!o || x.owner === o)).map(x => x.owner || "")); n += ows.size; });
+    return n;
+  };
+  const cntO = o => nTareas(open.filter(t => t.owner === o && (t.tipo !== "vambe" || o === "Moy"))) + segCsvPend(o);
   if (mode === "atr" && todoFilter === "done") todoFilter = "all";
   if (!rango && todoFilter === "open") todoFilter = "all";
-  const chips = (rango ? [["all", "Pendientes", open.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, cntO(o)])]
-    : [["all", mode === "atr" ? "Pendientes" : "Pendientes", open.filter(t => t.tipo !== "vambe").length], ...TODO_FILTRO_PERSONAS.map(o => [o, o, o === "Rodrigo" && mode !== "atr" ? roPendientes() : cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])])
+  const chips = (rango ? [["all", "Pendientes", nTareas(open.filter(t => t.tipo !== "vambe"))], ...TODO_FILTRO_PERSONAS.map(o => [o, o, cntO(o)])]
+    : [["all", mode === "atr" ? "Pendientes" : "Pendientes", nTareas(open.filter(t => t.tipo !== "vambe")) + segCsvPend(null)], ...TODO_FILTRO_PERSONAS.map(o => [o, o, o === "Rodrigo" && mode !== "atr" ? roPendientes() : cntO(o)]), ...(mode === "atr" ? [] : [["done", "Hechas", done.length]])])
     .map(([id, l, n]) => `<button class="rchip${todoFilter === id ? " on" : ""}" data-todof="${esc(id)}">${OWNER_COLOR[id] ? `<span class="dot ${OWNER_COLOR[id]}"></span>` : ""}${l} <b>${n}</b></button>`).join("");
   // al elegir a una persona, solo se ven las pestañas donde tiene tareas
   const porPersona = TODO_FILTRO_PERSONAS.includes(todoFilter) || todoFilter === "done" || todoFilter === "open"; // en Hechas y por persona solo se ven las categorías con tareas
-  const cuenta = g => show.filter(t => t.grupo === g).length;
+  const cuenta = g => nTareas(show.filter(t => t.grupo === g));
   // en Seguimiento 8 / 15 días el número es cuántos WhatsApps trae el CSV de hoy (con el filtro de persona); si alguien ya respondió se agrega aparte
   const segCsvN = k => {
     const hoy = localToday();
     if (!esDiaHab(hoy) || !segSnap || segSnapDia !== hoy) return 0;
-    const filas = (segSnap[k] || []).filter(x => !TODO_FILTRO_PERSONAS.includes(todoFilter) || x.owner === todoFilter);
-    return k === "seg15" ? new Set(filas.map(x => x.telefono + "|" + x.vacante)).size : new Set(filas.map(x => x.telefono)).size;
+    // (3.6) el CSV se manda una vez: cuenta 1 tarea por persona mientras no se marque “Ya envié el template”
+    const pref = `segenv:${k}:${hoy}:`;
+    const filas = (segSnap[k] || []).filter(x => (!TODO_FILTRO_PERSONAS.includes(todoFilter) || x.owner === todoFilter) && !todoDocs[pref + segEnvId(x)]);
+    return new Set(filas.map(x => x.owner || "")).size;
   };
   // Seguimiento suma los WhatsApps de los CSV de hoy (8 + 15 días) más las respuestas; así Atención a cliente no sale en 0
   const cuentaG = g => cuenta(g) + (g === "Seguimiento" && todoFilter !== "done" ? segCsvN("seg8") + segCsvN("seg15") : 0);
@@ -4763,7 +4785,7 @@ function renderTodo(mode = "hoy") {
   const visG = g => cuenta(g) || (g === "Seguimiento" && todoFilter !== "done" && todoFilter !== "Moy");
   const macrosVis = (porPersona ? TODO_MACROS.filter(m => m[1].some(visG)) : TODO_MACROS).filter(m => m[0] !== "Vambe" || todoFilter === "Moy").filter(m => m[0] !== "Otras" || m[1].some(g => cuentaG(g) > 0) || todoMacro === "Otras");
   if (macrosVis.length && !macrosVis.some(m => m[0] === todoMacro)) todoMacro = macrosVis[0][0];
-  const mtabs = macrosVis.map(([m, gs]) => `<button aria-pressed="${todoMacro === m}" data-todomacro="${esc(m)}">${esc(m)}<span class="n">${gs.reduce((x, g) => x + cuentaG(g), 0)}</span></button>`).join("");
+  const mtabs = macrosVis.map(([m, gs]) => `<button aria-pressed="${todoMacro === m}" data-todomacro="${esc(m)}">${MACRO_PRIO[m] ? MACRO_PRIO[m] + ". " : ""}${esc(m)}<span class="n">${gs.reduce((x, g) => x + cuentaG(g), 0)}</span></button>`).join("");
   const enMacro = (TODO_MACROS.find(m => m[0] === todoMacro) || TODO_MACROS[0])[1];
   const gruposVis = porPersona ? enMacro.filter(visG) : enMacro;
   // al entrar a una pestaña, abre la primera sección que tenga tareas (si ninguna tiene, la primera)
@@ -4773,9 +4795,9 @@ function renderTodo(mode = "hoy") {
   const subs = TODO_SUBTABS[todoGrupo];
   if (subs && !subs.some(([k]) => k === todoSub)) todoSub = subs[0][0];
   const subN = k => {
-    const tareas = show.filter(t => t.grupo === todoGrupo && (t.tipoVista || t.tipo) === k).length;
+    const tareas = nTareas(show.filter(t => t.grupo === todoGrupo && (t.tipoVista || t.tipo) === k));
     if (k !== "seg8" && k !== "seg15") return `<span class="n">${tareas}</span>`;
-    return `<span class="n" title="WhatsApps en el CSV de hoy">${segCsvN(k)}</span>${tareas ? `<span class="n" style="color:#0f7b6c" title="clientes que respondieron">· ${tareas} ${tareas === 1 ? "respuesta" : "respuestas"}</span>` : ""}`;
+    return `<span class="n" title="CSV de hoy por mandar (cuenta como 1 tarea por persona)">${segCsvN(k)}</span>${tareas ? `<span class="n" style="color:#0f7b6c" title="clientes que respondieron">· ${tareas} ${tareas === 1 ? "respuesta" : "respuestas"}</span>` : ""}`;
   };
   const subHtml = subs ? `<div class="seg2 todo-gtabs sel-${selCol}">${subs.map(([k, l]) => `<button aria-pressed="${todoSub === k}" data-todosub="${k}">${l}${subN(k)}</button>`).join("")}</div>` : "";
   // “Confirmar contratación”: no sale como tarjeta; solo como lista de clientes junto al CSV (igual que el seguimiento de 8 y 15 días)
@@ -4804,7 +4826,7 @@ function renderTodo(mode = "hoy") {
     </div>`;
   };
   const html = Object.entries(groups).map(([g, tipos]) => `<div class="todo-group">${Object.entries(tipos).map(([tp, arr]) => `<div class="todo-type"><div class="todo-type-h"><b>${esc(TODO_TIPOS[tp].titulo)}</b> <span class="muted">· ${arr.length}</span></div><div class="todo-instr">${esc(TODO_TIPOS[tp].instr)}${(tp === "ticket" || tp === "fac_slack") && slkTkState === "error" ? `<div class="small zero" style="margin-top:4px">No se pudo leer Slack #tickets-soporte: ${esc(slkTkErr)}</div>` : ""}</div>${arr.map(item).join("")}</div>`).join("")}</div>`).join("");
-  const resumenAtr = mode === "atr" ? `<div class="atr-sum">${TODO_FILTRO_PERSONAS.map(o => { const mine = open.filter(t => t.owner === o); if (!mine.length) return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <span class="good">al día ✓</span></div>`; const n = Math.max(0, ...mine.map(t => t.d ? diasHabilesTipo(t.tipo, creadaDe(t.d), hoyD) : 0)); return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <b class="${mine.length >= 10 ? "zero" : "low"}">${mine.length}</b> ${mine.length === 1 ? "atrasada" : "atrasadas"} <span class="muted small">· la más vieja de hace ${n} ${n === 1 ? "día" : "días"}</span></div>`; }).join("")}</div>` : "";
+  const resumenAtr = mode === "atr" ? `<div class="atr-sum">${TODO_FILTRO_PERSONAS.map(o => { const mine = open.filter(t => t.owner === o); const nMine = nTareas(mine); if (!mine.length) return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <span class="good">al día ✓</span></div>`; const n = Math.max(0, ...mine.map(t => t.d ? diasHabilesTipo(t.tipo, creadaDe(t.d), hoyD) : 0)); return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <b class="${nMine >= 10 ? "zero" : "low"}">${nMine}</b> ${nMine === 1 ? "atrasada" : "atrasadas"} <span class="muted small">· la más vieja de hace ${n} ${n === 1 ? "día" : "días"}</span></div>`; }).join("")}</div>` : "";
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
   if (todoFilter === "Rodrigo" && mode === "hoy") return renderRodrigo(chips, selCol);
   const ca = cuentasActivas().n, sigC = pickCuenta();
@@ -4977,7 +4999,9 @@ function tkOwner(ph) {
 // dueño al azar para tickets sin ejecutivo; se guarda para que siempre sea el mismo
 let tkAssigning = false;
 async function assignTicketOwners(rows) {
-  if (!db || tkAssigning) return;
+  // (3.6) no asignar tickets hasta que estén cargadas las vacantes y las cuentas: si no, un teléfono que sí es de una cuenta
+  // se toma como número sin cuenta y se le da a quien tenga menos cuentas (pasó con Mayva el 10 dic)
+  if (!db || tkAssigning || loadState !== "ok" || riskState !== "ok") return;
   const pend = rows.filter(t => t.c && t.humano && !t.owner && !t.mot.includes("comprar_mas"));
   if (!pend.length) return;
   tkAssigning = true;
@@ -6130,7 +6154,7 @@ function renderInner() {
   if (loadState === "loading" && !raw.length) { $("content").innerHTML = skeleton(); return; }
   if (section === "sop") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderSoporte(); return; }
   if (section === "fact") { if (riskState === "idle") { loadRisk(); return; } if (sheetState === "idle") loadSheet(); $("content").innerHTML = renderFacturas(); return; }
-  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? todoAtrasadas().length : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "ayer"}" data-todoview="ayer">Tareas de ayer</button><button aria-pressed="${todoView === "semana"}" data-todoview="semana">Esta semana</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Pendientes<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } cargarTodo(); if (cancDState === "idle" && cancelState === "ok") setTimeout(() => loadCancData(), 0); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr" || todoView === "ayer" || todoView === "semana") { $("content").innerHTML = renderTodo(todoView); return; } $("content").innerHTML = renderTodo(); return; }
+  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? nTareas(todoAtrasadas()) : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "ayer"}" data-todoview="ayer">Tareas de ayer</button><button aria-pressed="${todoView === "semana"}" data-todoview="semana">Esta semana</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Pendientes<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } cargarTodo(); if (cancDState === "idle" && cancelState === "ok") setTimeout(() => loadCancData(), 0); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr" || todoView === "ayer" || todoView === "semana") { $("content").innerHTML = renderTodo(todoView); return; } $("content").innerHTML = renderTodo(); return; }
   if (section === "ins") $("seg").innerHTML = [["canc90", "Cancelaciones · 90 días"], ["canc30", "Cancelaciones · 30 días"], ["cancres", "Cancelaciones · 90 vs 30"], ["resp", "Tiempo de respuesta"], ["clientes", "Clientes"], ["contratados", "Contratados"], ["comunicacion", "Comunicación"]].map(([id, l]) => `<button aria-pressed="${insView === id}" data-insview="${id}">${l}</button>`).join("");
   if (section === "ins") { if (cancDState === "idle") loadCancData(); $("content").innerHTML = insView === "comunicacion" ? renderComunicacion() : insView === "contratados" ? renderContratadosIns() : insView === "clientes" ? renderClientes() : insView === "resp" ? renderRespuesta() : insView === "cancres" ? renderCancResumen() : renderCancelaciones(insView === "canc30" ? 30 : 90); if (openId) renderPanel(); return; }
   if (section === "cal" && calView === "pack") {
