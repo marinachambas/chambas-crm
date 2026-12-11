@@ -4091,6 +4091,14 @@ function tareasRango(d0, d1) {
 function semanaSabVie(hoy) { const w = new Date(hoy + "T12:00:00").getDay(); const ini = sumaDias(hoy, -((w + 1) % 7)); return [ini, sumaDias(ini, 6)]; }
 const esMsgTask = t => TIPOS_MSG.has(t.tipo) || (t.tipo === "reint" && TIPOS_MSG.has(t.tipoOrig));
 const visibleHoy = t => (hoyMsg() || !esMsgTask(t)) && esDiaHab(localToday());
+// (3.7) Pendientes = TODO lo que sigue sin hacer: las de hoy + las atrasadas (ayer, esta semana y antes)
+function todoPendientesTodas(tasks) {
+  tasks = tasks || todoTasks();
+  const hoy = localToday();
+  const keys = new Set();
+  return todoAtrasadas().concat(tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && t.d.done) && diaTarea(t) === hoy).filter(visibleHoy))
+    .filter(t => { if (keys.has(t.key)) return false; keys.add(t.key); return true; });
+}
 function todoAtrasadas() {
   const tasks = todoTasks();
   const hoy = localToday();
@@ -4740,7 +4748,7 @@ function renderTodo(mode = "hoy") {
   // Ayer / Esta semana = las mismas tareas que Pendientes (y las de hoy sin hacer), filtradas por el día que le tocaban
   const rangoBase = () => todoAtrasadas().concat(tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && t.d.done) && diaTarea(t) === hoyD))
     .map(t => ({ ...t, diaR:t.d ? creadaDe(t.d) : diaTarea(t) })).filter(t => t.diaR >= rango[0] && t.diaR <= rango[1]);
-  const base = (rango ? rangoBase() : mode === "atr" ? todoAtrasadas() : tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && !t.d.done && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoyD))).filter(t => (t.d && t.d.done) || !(diaTarea(t) > hoyD))).filter(t => (t.d && t.d.done) || visibleHoy(t));
+  const base = (rango ? rangoBase() : mode === "atr" ? todoPendientesTodas(tasks) : tasks.map(t => ({ ...t, d:todoDocs[t.key] || null })).filter(t => !(t.d && !t.d.done && creadaDe(t.d) && creadaDe(t.d) < laboralTipo(t.tipo, hoyD))).filter(t => (t.d && t.d.done) || !(diaTarea(t) > hoyD))).filter(t => (t.d && t.d.done) || visibleHoy(t));
   const withDoc = base.filter(t => !q || `${t.a.empresa} ${t.a.email}`.toLowerCase().includes(q));
   const open = withDoc.filter(t => !(t.d && t.d.done));
   const done = mode === "atr" ? [] : withDoc.filter(t => t.d && t.d.done);
@@ -4755,7 +4763,7 @@ function renderTodo(mode = "hoy") {
   // CSV de seguimiento 8 / 15 días de hoy que siguen sin mandarse: 1 tarea por persona y por CSV
   const segCsvPend = (o) => {
     const hoy = localToday();
-    if (rango || mode === "atr" || !esDiaHab(hoy) || !segSnap || segSnapDia !== hoy) return 0;
+    if (mode === "ayer" || !esDiaHab(hoy) || !segSnap || segSnapDia !== hoy) return 0;
     let n = 0;
     ["seg8", "seg15"].forEach(k => { const pref = `segenv:${k}:${hoy}:`; const ows = new Set((segSnap[k] || []).filter(x => !todoDocs[pref + segEnvId(x)] && (!o || x.owner === o)).map(x => x.owner || "")); n += ows.size; });
     return n;
@@ -4779,7 +4787,7 @@ function renderTodo(mode = "hoy") {
     return new Set(filas.map(x => x.owner || "")).size;
   };
   // Seguimiento suma los WhatsApps de los CSV de hoy (8 + 15 días) más las respuestas; así Atención a cliente no sale en 0
-  const cuentaG = g => cuenta(g) + (g === "Seguimiento" && todoFilter !== "done" ? segCsvN("seg8") + segCsvN("seg15") : 0);
+  const cuentaG = g => cuenta(g) + (g === "Seguimiento" && todoFilter !== "done" && mode !== "ayer" ? segCsvN("seg8") + segCsvN("seg15") : 0);
   const selCol = OWNER_COLOR[todoFilter] || "gray";
   // Seguimiento siempre se ve (ahí están el CSV del día y "Ya envié el template"), aunque no haya respuestas
   const visG = g => cuenta(g) || (g === "Seguimiento" && todoFilter !== "done" && todoFilter !== "Moy");
@@ -4813,7 +4821,7 @@ function renderTodo(mode = "hoy") {
         <div class="v-mail">${esc(a.email)}${a.tel ? " · " + esc(a.tel) : ""}</div>
         ${(t.lines || []).map(l => `<div class="v-mail">${l}</div>`).join("")}
         ${rango && mode === "semana" && t.diaR ? `<div class="small" style="margin-top:3px"><span class="tag gray">${esc(fechaLarga(t.diaR))}</span></div>` : ""}
-        ${mode === "atr" && d ? (() => { const n = diasHabilesTipo(t.tipo, creadaDe(d), hoyD); return `<div class="small" style="margin-top:3px"><span class="tag ${n >= 3 ? "red" : "orange"}">Pendiente desde ${esc(fmtShort(creadaDe(d)))} · ${n} ${n === 1 ? "día" : "días"} de atraso</span>${t.huerfana ? ' <span class="muted">· ya pasó su ventana, pero sigue sin marcarse</span>' : ""}</div>`; })() : ""}
+        ${mode === "atr" && (!d || creadaDe(d) >= hoyD || (t.diaR || diaTarea(t)) >= hoyD) ? `<div class="small" style="margin-top:3px"><span class="tag blue">De hoy</span></div>` : mode === "atr" && d ? (() => { const n = diasHabilesTipo(t.tipo, creadaDe(d), hoyD); return `<div class="small" style="margin-top:3px"><span class="tag ${n >= 3 ? "red" : "orange"}">Pendiente desde ${esc(fmtShort(creadaDe(d)))} · ${n} ${n === 1 ? "día" : "días"} de atraso</span>${t.huerfana ? ' <span class="muted">· ya pasó su ventana, pero sigue sin marcarse</span>' : ""}</div>`; })() : ""}
         ${t.tipo === "pdec" && !isDone ? `<div class="pp-actions" style="margin-top:8px"><button class="btn-primary" data-pdec="si" data-key="${esc(t.key)}">La quiero pautar</button><button class="end-btn" data-pdec="no" data-key="${esc(t.key)}">No la quiero pautar</button></div>` : ""}
         ${t.tipo === "rec" && !isDone ? `<div class="pp-actions" style="margin-top:8px"><button class="btn-primary" data-comresp="mismo" data-cid="${esc(t.contactoId)}">Sí, el mismo día</button><button class="end-btn" data-comresp="despues" data-cid="${esc(t.contactoId)}">Sí, después</button><button class="end-btn" data-comresp="no" data-cid="${esc(t.contactoId)}">No contestó</button></div>` : ""}
         ${(t.tipo === "fac_emi" || t.tipo === "fac_sol") && !isDone ? `<div class="pp-actions" style="margin-top:8px">${t.tipo === "fac_emi" ? `<button class="btn-primary" data-facemit="${esc(t.key)}">Marcar emitida</button>` : ""}<button class="end-btn" data-facnoemit="${esc(t.key)}" title="Se solicitó pero no se va a emitir">Marcar no emitida</button></div>` : ""}
@@ -4826,7 +4834,7 @@ function renderTodo(mode = "hoy") {
     </div>`;
   };
   const html = Object.entries(groups).map(([g, tipos]) => `<div class="todo-group">${Object.entries(tipos).map(([tp, arr]) => `<div class="todo-type"><div class="todo-type-h"><b>${esc(TODO_TIPOS[tp].titulo)}</b> <span class="muted">· ${arr.length}</span></div><div class="todo-instr">${esc(TODO_TIPOS[tp].instr)}${(tp === "ticket" || tp === "fac_slack") && slkTkState === "error" ? `<div class="small zero" style="margin-top:4px">No se pudo leer Slack #tickets-soporte: ${esc(slkTkErr)}</div>` : ""}</div>${arr.map(item).join("")}</div>`).join("")}</div>`).join("");
-  const resumenAtr = mode === "atr" ? `<div class="atr-sum">${TODO_FILTRO_PERSONAS.map(o => { const mine = open.filter(t => t.owner === o); const nMine = nTareas(mine); if (!mine.length) return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <span class="good">al día ✓</span></div>`; const n = Math.max(0, ...mine.map(t => t.d ? diasHabilesTipo(t.tipo, creadaDe(t.d), hoyD) : 0)); return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <b class="${nMine >= 10 ? "zero" : "low"}">${nMine}</b> ${nMine === 1 ? "atrasada" : "atrasadas"} <span class="muted small">· la más vieja de hace ${n} ${n === 1 ? "día" : "días"}</span></div>`; }).join("")}</div>` : "";
+  const resumenAtr = mode === "atr" ? `<div class="atr-sum">${TODO_FILTRO_PERSONAS.map(o => { const mine = open.filter(t => t.owner === o); const nMine = nTareas(mine); if (!mine.length) return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <span class="good">al día ✓</span></div>`; const atr = mine.filter(t => t.d && creadaDe(t.d) && creadaDe(t.d) < hoyD && (t.diaR || diaTarea(t)) < hoyD); const nAt = nTareas(atr); const n = Math.max(0, ...atr.map(t => diasHabilesTipo(t.tipo, creadaDe(t.d), hoyD))); return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <b class="${nMine >= 10 ? "zero" : "low"}">${nMine}</b> ${nMine === 1 ? "pendiente" : "pendientes"} <span class="muted small">· ${nMine - nAt} de hoy · ${nAt} ${nAt === 1 ? "atrasada" : "atrasadas"}${nAt ? ` · la más vieja de hace ${n} ${n === 1 ? "día" : "días"}` : ""}</span></div>`; }).join("")}</div>` : "";
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
   if (todoFilter === "Rodrigo" && mode === "hoy") return renderRodrigo(chips, selCol);
   const ca = cuentasActivas().n, sigC = pickCuenta();
@@ -6320,7 +6328,7 @@ function renderInner() {
   if (loadState === "loading" && !raw.length) { $("content").innerHTML = skeleton(); return; }
   if (section === "sop") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderSoporte(); return; }
   if (section === "fact") { if (riskState === "idle") { loadRisk(); return; } if (sheetState === "idle") loadSheet(); $("content").innerHTML = renderFacturas(); return; }
-  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? nTareas(todoAtrasadas()) : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "ayer"}" data-todoview="ayer">Tareas de ayer</button><button aria-pressed="${todoView === "semana"}" data-todoview="semana">Esta semana</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Pendientes<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } cargarTodo(); if (cancDState === "idle" && cancelState === "ok") setTimeout(() => loadCancData(), 0); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr" || todoView === "ayer" || todoView === "semana") { $("content").innerHTML = renderTodo(todoView); return; } $("content").innerHTML = renderTodo(); return; }
+  if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? nTareas(todoPendientesTodas()) : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "ayer"}" data-todoview="ayer">Tareas de ayer</button><button aria-pressed="${todoView === "semana"}" data-todoview="semana">Esta semana</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Pendientes<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } cargarTodo(); if (cancDState === "idle" && cancelState === "ok") setTimeout(() => loadCancData(), 0); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr" || todoView === "ayer" || todoView === "semana") { $("content").innerHTML = renderTodo(todoView); return; } $("content").innerHTML = renderTodo(); return; }
   if (section === "ins") $("seg").innerHTML = [["canc90", "Cancelaciones · 90 días"], ["canc30", "Cancelaciones · 30 días"], ["cancres", "Cancelaciones · 90 vs 30"], ["resp", "Tiempo de respuesta"], ["clientes", "Clientes"], ["contratados", "Contratados"], ["comunicacion", "Comunicación"]].map(([id, l]) => `<button aria-pressed="${insView === id}" data-insview="${id}">${l}</button>`).join("");
   if (section === "ins") { if (cancDState === "idle") loadCancData(); $("content").innerHTML = insView === "comunicacion" ? renderComunicacion() : insView === "contratados" ? renderContratadosIns() : insView === "clientes" ? renderClientes() : insView === "resp" ? renderRespuesta() : insView === "cancres" ? renderCancResumen() : renderCancelaciones(insView === "canc30" ? 30 : 90); if (openId) renderPanel(); return; }
   if (section === "cal" && calView === "pack") {
