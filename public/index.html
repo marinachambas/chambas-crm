@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 3.6 · ChambasAI</title>
+<title>Growth 3.7 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -490,7 +490,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 3.6</h1>
+    <h1 id="app-name">Growth 3.7</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -5298,6 +5298,27 @@ function notaBtn(acc, a, defAutor) {
   const n = notasDe(acc, a.email, a.wa || a.tel).length;
   return `<button class="nota-btn" title="Notas del cliente" data-nota="${esc(acc || "")}" data-notaemp="${esc(a.empresa || "")}" data-notamail="${esc(a.email || "")}" data-notatel="${esc(a.wa || a.tel || "")}" data-notaaut="${esc(defAutor || "")}">✏️${n ? `<span>${n}</span>` : ""}</button>`;
 }
+// historial de todos los tickets de soporte que se le han asignado a alguien del equipo para este cliente
+// (tareas tk:<conversación> del To-do: de su cuenta o de cualquiera de sus teléfonos)
+function historialTickets(o) {
+  const phs = new Set([normPh(o.tel || "")].concat(raw.filter(r => o.acc && r.acc === o.acc).map(r => normPh(r.wa))).concat([normPh(((o.acc && riskByAcc[o.acc]) || {}).wa)]).filter(Boolean));
+  const tks = Object.entries(todoDocs).filter(([k, d]) => k.startsWith("tk:") && d && !d.eliminada && ((o.acc && d.acc === o.acc) || (d.acc && phs.has(String(d.acc).replace(/^tel:/, ""))) || (d.snap && phs.has(normPh(d.snap.wa || "")))))
+    .map(([k, d]) => ({ id:k.slice(3), d, c:tkCls[k.slice(3)] || null })).sort((a, b) => String(creadaDe(b.d) || "").localeCompare(String(creadaDe(a.d) || "")) || String(b.d.creada || "").localeCompare(String(a.d.creada || "")));
+  const mlbl = Object.fromEntries(TK_MOT.map(([k, l]) => [k, l.replace(/^[^\wÁÉÍÓÚáéíóúñÑ]+\s*/, "")]));
+  const nom = x => x === "Berny" ? "Bernardo" : x;
+  const filas = tks.map(({ id, d, c }) => {
+    const f = String(d.creada || "");
+    const mot = c && (c.motivos || []).length ? c.motivos.map(m => mlbl[m] || m).join(" · ") : "";
+    const res = c && c.resumen ? `“${esc(String(c.resumen).slice(0, 160))}”` : (d.snap && d.snap.line ? esc(String(d.snap.line).slice(0, 160)) : "");
+    const atendio = d.done ? (d.omitida ? `<span class="tag red">❌ No se hizo</span> ${tag(nom(d.doneOwner || d.owner || "—"), OWNER_COLOR[d.doneOwner || d.owner] || "gray")}` : `<span class="tag green">✓ Atendió</span> ${tag(nom(d.doneOwner || d.owner || "—"), OWNER_COLOR[d.doneOwner || d.owner] || "gray")} <span class="muted small">${esc(fmtShort(String(d.doneAt || "").slice(0, 10)))}${String(d.doneAt || "").length > 10 ? ", " + esc(String(d.doneAt).slice(11, 16)) : ""}</span>`) : `<span class="tag orange">Sin atender</span>`;
+    return `<div class="nm-n"><div class="nm-meta"><span class="small"><b>${esc(f ? fmtShort(f.slice(0, 10)) : "—")}</b>${f.length > 10 ? ", " + esc(f.slice(11, 16)) : ""}</span> · <span class="small">asignado a</span> ${tag(nom(d.owner || "—"), OWNER_COLOR[d.owner] || "gray")}${d.prevOwner && d.prevOwner !== d.owner ? ` <span class="muted small">(antes ${esc(nom(d.prevOwner))})</span>` : ""} · ${atendio} · <a class="small" href="https://inbox.kapso.ai/projects/${KAPSO_PROJECT}?conversation_id=${encodeURIComponent(id)}" target="_blank" rel="noopener">Ver en Kapso</a></div>
+      ${mot || res ? `<div class="nm-txt small">${mot ? `<b>${esc(mot)}</b>${res ? " · " : ""}` : ""}${res}</div>` : ""}</div>`;
+  }).join("");
+  const nAt = tks.filter(x => x.d.done && !x.d.omitida).length;
+  return `<div class="nm-list" style="border-bottom:1px solid var(--line, #eee);padding-bottom:10px;margin-bottom:10px">
+    <div class="small" style="margin-bottom:6px"><b>Tickets de soporte</b> <span class="muted">· ${tks.length} ${tks.length === 1 ? "asignado" : "asignados"}${tks.length ? ` · ${nAt} ${nAt === 1 ? "atendido" : "atendidos"}` : ""}</span></div>
+    ${filas || '<div class="muted small">Este cliente no ha tenido tickets asignados a soporte.</div>'}</div>`;
+}
 function renderNotaModal() {
   if (!notaOpen) return "";
   const o = notaOpen, lista = notasDe(o.acc, o.email, o.tel);
@@ -5313,6 +5334,7 @@ function renderNotaModal() {
   return `<div class="nm-ov" data-notaclose="1"><div class="nm" role="dialog" aria-label="Notas del cliente">
     <div class="nm-h"><div><div class="nm-t">${esc(o.empresa || o.email || "Cliente")}</div><div class="v-mail">${esc(o.email || "")}${o.tel ? " · " + esc(fmtTelRaw(o.tel)) : ""}</div></div><button class="nm-x" data-notaclose="1" aria-label="Cerrar">✕</button></div>
     ${stats}
+    ${historialTickets(o)}
     <div class="nm-new">
       <textarea id="nota-txt" rows="3" placeholder="Escribe una nota sobre el cliente…"></textarea>
       <div class="nm-row"><label class="small muted">Escribe: <select id="nota-aut">${NOTA_AUTORES.map(x => `<option${x === (o.autor || localStorage_get("crm_autor") || "Marina") ? " selected" : ""}>${x}</option>`).join("")}</select></label><button class="btn-primary" data-notasave="1">Guardar nota</button></div>
@@ -5433,7 +5455,7 @@ function renderClientes() {
   rows.sort(sorters[cliSort] || sorters.invertido);
   const th = (k, l, cls = "") => `<th class="${cls}"><button data-clisort="${k}"${cliSort === k ? ' style="color:var(--text)"' : ""}>${l}${cliSort === k ? " ↓" : ""}</button></th>`;
   const body = rows.slice(0, 500).map(c => { const nn = notasDe(c.acc, c.email, c.wa).length; return `<tr class="cli-row" data-nota="${esc(c.acc)}" data-notaemp="${esc(c.empresa)}" data-notamail="${esc(c.email)}" data-notatel="${esc(c.wa)}">
-      <td><div class="v-name">${esc(c.empresa)}</div></td>
+      <td><div class="kcell" style="align-items:center;white-space:normal"><span class="btnstack">${waBtn(c)}${kapsoBtn(c.wa)}</span><div class="v-name">${esc(c.empresa)}</div></div></td>
       <td class="small">${esc(c.email)}</td>
       <td class="small" style="white-space:nowrap">${esc(c.tel || "—")}</td>
       <td class="num">${c.vacantes}</td>
@@ -6506,6 +6528,7 @@ document.addEventListener("click", e => {
   if (t.closest("[data-notasave]")) { guardarNota(); return; }
   if (t.closest("[data-notaclose]") && (t.classList.contains("nm-ov") || t.closest(".nm-x"))) { notaOpen = null; pintarNota(); return; }
   if (t.closest(".nm")) return;
+  if (t.closest(".cli-row a")) return; // botones de WhatsApp / Kapso de la tabla de Clientes: abren su liga sin abrir el panel
   const nb_ = t.closest("[data-nota]"); if (nb_ && (nb_.classList.contains("nota-btn") || nb_.classList.contains("cli-row"))) { abrirNota(nb_); return; }
   const cs_ = t.closest("[data-clisort]"); if (cs_) { cliSort = cs_.dataset.clisort; render(); return; }
   if (t.closest("[data-cliretry]")) { loadClientes(true); return; }
