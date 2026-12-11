@@ -14,7 +14,7 @@ async function cached(key, ms, fn) {
   if (memo.size > 200) memo.delete(memo.keys().next().value);
   return v;
 }
-const KAPSO_TOOLS = new Set(["list_whatsapp_conversations", "kapso_inbox_read", "list_whatsapp_messages", "list_whatsapp_templates"]); // solo lectura
+const KAPSO_TOOLS = new Set(["list_whatsapp_conversations", "kapso_inbox_read", "list_whatsapp_messages", "list_whatsapp_templates", "list_whatsapp_broadcasts", "list_whatsapp_broadcast_recipients"]); // solo lectura
 // Única excepción a las tablas de candidatos (decisión de Marina, 8 dic): nombre y teléfono SOLO de los candidatos que dijeron
 // "me contrataron" en los últimos 60 días, en vacantes activas y que el cliente todavía no confirma. Consulta fija: no recibe SQL de afuera.
 const SQL_CONTRATADOS_CONTACTO = `SELECT i.id::text iid,
@@ -71,6 +71,14 @@ module.exports = requireAuth(async (req, res) => {
           content:k.content || (m.text && m.text.body) || (m.button && m.button.text) || "", caption:(m.document && m.document.caption) || (m.image && m.image.caption) || "",
           message_type:m.type, has_media:!!k.has_media, filename:(m.document && m.document.filename) || (k.media_data && k.media_data.filename) || "", link:(m.document && m.document.link) || k.media_url || "" };
       }).reverse() };
+    } else if (tool === "list_whatsapp_broadcasts") {
+      // se adelgaza: solo lo que usa Comunicación (las estadísticas de cada broadcast y el texto de su plantilla)
+      const r = await callTool(url, hdr, tool, args);
+      const data = Array.isArray(r && r.data) ? r.data : [];
+      payload = { data:data.map(b => { const t = b.whatsapp_template || {}; const comps = Array.isArray(t.components) ? t.components : [];
+        const body = comps.find(c => c.type === "BODY"), bt = comps.find(c => c.type === "BUTTONS");
+        return { id:b.id, name:b.name, status:b.status, created_at:b.created_at, phone_number_id:b.phone_number_id, total_recipients:b.total_recipients, sent_count:b.sent_count, delivered_count:b.delivered_count, read_count:b.read_count, responded_count:b.responded_count, failed_count:b.failed_count, pending_count:b.pending_count,
+          template:{ name:t.name || "", text:(body && body.text) || t.content || "", buttons:bt && Array.isArray(bt.buttons) ? bt.buttons.map(x => x.text) : [] } }; }), meta:r && r.meta };
     } else payload = await callTool(url, hdr, tool, args);
   }
   else if (server === "Slack" && tool === "slack_search_public") payload = await searchChannel(args);
