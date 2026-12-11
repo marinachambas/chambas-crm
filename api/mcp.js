@@ -14,7 +14,7 @@ async function cached(key, ms, fn) {
   if (memo.size > 200) memo.delete(memo.keys().next().value);
   return v;
 }
-const KAPSO_TOOLS = new Set(["list_whatsapp_conversations", "kapso_inbox_read", "list_whatsapp_messages"]);
+const KAPSO_TOOLS = new Set(["list_whatsapp_conversations", "kapso_inbox_read", "list_whatsapp_messages", "list_whatsapp_templates"]); // solo lectura
 // Única excepción a las tablas de candidatos (decisión de Marina, 8 dic): nombre y teléfono SOLO de los candidatos que dijeron
 // "me contrataron" en los últimos 60 días, en vacantes activas y que el cliente todavía no confirma. Consulta fija: no recibe SQL de afuera.
 const SQL_CONTRATADOS_CONTACTO = `SELECT i.id::text iid,
