@@ -1290,6 +1290,7 @@ const SLACK_SERVER = "Slack", SLACK_CHANNEL = "C08DP2PPUAJ", CANCEL_DAYS = 90;
 let cancels = [], cancelByPay = {}, cancelByEmail = {}, cancelState = "idle", cancelErr = "";
 // carga todo lo que necesita el To-do (también se usa en segundo plano para las alertas de Slack)
 function cargarTodo() {
+  if (typeof loadComKapso === "function") setTimeout(() => loadComKapso(), 0);
   if (segRespState === "idle" && kapsoState !== "loading") loadSegResp();
   if (packState === "idle") loadPack(); if (riskState === "idle") loadRisk(); loadHistVacs(); loadPautaInfo(); loadPost10(); loadCompras(); if (sheetState === "idle") loadSheet(); if (contrState === "idle") loadContratados(); if (cliState === "idle") loadClientes(); if (tkState === "idle") loadTickets(); if (slkTkState === "idle") loadSlackTickets(); if (vbState === "idle") loadVambe(); if (quejasState === "idle") loadQuejas(); if (cohState === "idle") loadCoh(); if (cancelState === "idle") loadCancels(); else if (cancelState === "ok") loadCancelContacts(); if (falloState === "idle") loadFallidos(); else if (falloState === "ok") loadCancelContacts(); if (renewState === "idle") loadRenewals();
 }
@@ -5685,6 +5686,87 @@ async function responderContacto(ids, resp) {
   try { await db.collection("contactos").doc(id).set(doc); } catch (_) { contactos = { ...contactos, [id]:prev }; render(); toast("No se guardó"); return; }
   const k = `rec:${id}`; if (todoDocs[k] && !todoDocs[k].done) todoToggle(k, true);
 }
+// ---------- (3.7) Respuestas automáticas desde Kapso ----------
+// Para cada mensaje registrado sin respuesta (últimos 30 días) se revisa la conversación del cliente en Kapso (número de Soporte):
+// · si le escribimos por Kapso (hay un mensaje nuestro entre 12 h antes y 12 h después de marcar la tarea) y el cliente contestó después → se llena solo (mismo día / otro día)
+// · si le escribimos por Kapso y no ha contestado al cierre del siguiente día hábil → se marca solo como “no contestó” (y entra a Reintentos)
+// · si NO se le escribió por Kapso (WhatsApp personal, llamada…) y tampoco hay respuesta en Kapso → recordatorio “¿te contestó?”
+let comK = {}, comKState = "idle", comKUlt = 0;
+async function loadComKapso() {
+  if (!mcp || !db || comKState === "loading" || kapsoState !== "ok") return;
+  if (Date.now() - comKUlt < 10 * 60 * 1000 && comKState === "ok") return;
+  comKState = "loading"; comKUlt = Date.now();
+  const lim = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  const pend = Object.entries(contactos).filter(([, c]) => !c.respuesta && c.tel && String(c.at).slice(0, 10) >= lim);
+  const mxToIso = at => { const t = String(at).replace(" ", "T"); return new Date(t.length <= 16 ? t + ":00-06:00" : t + "-06:00").toISOString(); };
+  const hoy = localToday();
+  const nuevos = {};
+  let i = 0;
+  const worker = async () => { while (i < pend.length) { const [id, c] = pend[i++];
+    const ph = normPh(c.tel), atIso = mxToIso(c.at), atMs = new Date(atIso).getTime();
+    const k = kapso[ph];
+    // sin ninguna conversación en Kapso con actividad después del mensaje → no hay nada que revisar ahí
+    // sin conversación en Kapso en los últimos 30 días → no se le escribió por ahí
+    if (!k || !(k.convs || []).length) { nuevos[id] = { estado:"fuera" }; continue; }
+    try {
+      const r = await mcp.callTool(KAPSO_SERVER, "list_whatsapp_messages", { phone_number_id:KAPSO_SUPPORT_ID, conversation_phone_number:ph, since:new Date(atMs - 12 * 36e5).toISOString(), limit:100 }, { cache:{ staleTime:10 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
+      let p = r.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
+      const ms = (Array.isArray(p && p.data) ? p.data : []).map(m => ({ dir:(m.kapso && m.kapso.direction) || (m.from ? "inbound" : "outbound"), t:(Number(m.timestamp) || 0) * 1000 })).sort((a, b) => a.t - b.t);
+      const out = ms.find(m => m.dir === "outbound" && m.t >= atMs - 12 * 36e5 && m.t <= atMs + 12 * 36e5);
+      const desde = out ? Math.min(out.t, atMs) : atMs;
+      const inb = ms.find(m => m.dir === "inbound" && m.t > desde);
+      if (inb) { const d = ymd(new Date(new Date(inb.t).toLocaleString("en-US", { timeZone:"America/Mexico_City" }))); nuevos[id] = { estado:"resp", respAt:d + " " + new Date(inb.t).toLocaleTimeString("es-MX", { timeZone:"America/Mexico_City", hour:"2-digit", minute:"2-digit", hour12:false }), mismo:d === String(c.at).slice(0, 10) }; }
+      else if (out) nuevos[id] = { estado:"kapso" };
+      else nuevos[id] = { estado:"fuera" };
+    } catch (_) { nuevos[id] = { estado:"error" }; }
+  } };
+  await Promise.all([worker(), worker()]);
+  comK = { ...comK, ...nuevos }; comKState = "ok";
+  // se guarda la respuesta automática (una sola vez; si alguien ya la había marcado a mano, se respeta)
+  for (const [id, x] of Object.entries(nuevos)) {
+    const c = contactos[id]; if (!c || c.respuesta) continue;
+    let resp = null, respAt = null;
+    if (x.estado === "resp") { resp = x.mismo ? "mismo" : "si"; respAt = x.respAt; }
+    else if (x.estado === "kapso") { const lim2 = laboral(ymd(new Date(new Date(String(c.at).slice(0, 10) + "T12:00:00").getTime() + 864e5))); if (lim2 < hoy) { resp = "no"; respAt = hoyMx(); } }
+    if (!resp) continue;
+    const doc = { ...c, respuesta:resp, respAt, auto:"kapso" };
+    contactos = { ...contactos, [id]:doc };
+    try { await db.collection("contactos").doc(id).set(doc); } catch (_) {}
+    const kr = Object.keys(todoDocs).find(kk => kk.startsWith("rec:") && kk.slice(4).split(",").includes(id));
+    if (kr && !todoDocs[kr].done) { try { await todoToggle(kr, true); } catch (_) {} }
+  }
+  render();
+}
+// ---------- (3.7) Plantillas de Kapso: qué dicen, a cuántos se mandaron y cuántos respondieron ----------
+let comTpl = null, comTplState = "idle", comTplKey = "", comTplTxt = {};
+async function loadComTpl(desde) {
+  if (!mcp || comTplState === "loading") return;
+  const key = desde; if (comTplKey === key && comTplState === "ok") return;
+  comTplState = "loading"; comTplKey = key;
+  const opt = { cache:{ staleTime:10 * 60 * 1000, gcTime:24 * 3600 * 1000 } };
+  const lista = p => { let q = p; if (typeof q === "string") { try { q = JSON.parse(q); } catch (_) {} } return { data:Array.isArray(q && q.data) ? q.data : [], next:q && q.paging && q.paging.next }; };
+  try {
+    if (!Object.keys(comTplTxt).length) {
+      for (let page = 1; page <= 5; page++) {
+        const { data } = lista((await mcp.callTool(KAPSO_SERVER, "list_whatsapp_templates", { phone_number_id:KAPSO_SUPPORT_ID, per_page:100, page }, opt)).payload);
+        data.forEach(t => { const b = (t.components || []).find(x => x.type === "BODY"); const bt = (t.components || []).find(x => x.type === "BUTTONS"); comTplTxt[t.name] = { txt:(b && b.text) || t.content || "", botones:bt ? (bt.buttons || []).map(x => x.text) : [], status:t.status }; });
+        if (data.length < 100) break;
+      }
+    }
+    const envios = []; let after = null;
+    const since = (desde === "0000" ? new Date(Date.now() - 90 * 864e5) : new Date(desde + "T00:00:00-06:00")).toISOString();
+    for (let i = 0; i < 40; i++) {
+      const args = { phone_number_id:KAPSO_SUPPORT_ID, direction:"outbound", message_type:"template", since, limit:100 }; if (after) args.after = after;
+      const { data, next } = lista((await mcp.callTool(KAPSO_SERVER, "list_whatsapp_messages", args, opt)).payload);
+      data.forEach(m => { const k = m.kapso || {}; const tpl = (m.template && m.template.name) || (k.message_type_data && k.message_type_data.name) || ""; const ph = normPh(k.phone_number || m.to); if (!tpl || !ph) return;
+        envios.push({ tpl, ph, conv:k.whatsapp_conversation_id || "", t:(Number(m.timestamp) || 0) * 1000, fallo:k.status === "failed" }); });
+      if (!next || data.length < 100) break; after = next;
+    }
+    comTpl = envios; comTplState = "ok";
+  } catch (e) { comTplState = "error"; }
+  render();
+}
+const ejecDeTpl = n => { const m = String(n).match(/_(aitana|bernardo|ilan|berny|moy|rodrigo)$/i); return m ? ({ aitana:"Aitana", bernardo:"Berny", berny:"Berny", ilan:"Ilan", moy:"Moy", rodrigo:"Rodrigo" })[m[1].toLowerCase()] : ""; };
 // días distintos en que se le escribió por la misma cadena
 const diasCadena = chain => new Set(Object.values(contactos).filter(c => c.chain === chain).map(c => String(c.at).slice(0, 10))).size;
 function tareasComunicacion(hoy) {
@@ -5693,7 +5775,11 @@ function tareasComunicacion(hoy) {
   // 1) recordatorios: al siguiente día hábil (lunes a viernes) preguntar si contestó.
   // Desde Growth 3.4: solo mensajes de cancelaciones, pagos fallidos y retro de candidatos, y uno por contacto (si le escribiste varias veces, sale una sola tarea)
   const porContacto = new Map();
-  lista.filter(c => !c.respuesta && REC_TIPOS.has(c.tipo)).sort((a, b) => String(a.at).localeCompare(String(b.at))).forEach(c => {
+  // (3.7) todos los tipos de mensaje; solo si NO se le escribió por Kapso (si fue por Kapso, la respuesta se llena sola)
+  // mientras no se ha revisado Kapso no sale; si Kapso no se pudo leer, sale el recordatorio como antes
+  const limK = ymd(new Date(Date.now() - 30 * 864e5));
+  const recOk = c => { if (!c.tel || String(c.at).slice(0, 10) < limK || kapsoState === "error" || comKState === "error") return true; const x = comK[c.id]; return x ? (x.estado === "fuera" || x.estado === "error") : false; };
+  lista.filter(c => !c.respuesta && COM_CAT[c.tipo] && recOk(c)).sort((a, b) => String(a.at).localeCompare(String(b.at))).forEach(c => {
     const asig = laboral(ymd(new Date(new Date(String(c.at).slice(0, 10) + "T12:00:00").getTime() + 864e5)));
     if (asig > hoy) return;
     const k = c.tel || c.acc || String(c.email || "").toLowerCase() || c.id;
@@ -5729,9 +5815,51 @@ function comCliente(acc, email, tel) {
   return { total:cs.length, conResp:resp.length, si:si.length, pct:resp.length ? Math.round(si.length / resp.length * 100) : null };
 }
 let comRange = "30";
+// detalle por ejecutivo: cuántos mensajes mandó, cómo (Kapso o fuera), cuántos contestaron, cuántos siguen sin saberse, y sus plantillas
+function tablaEjecutivos(cs, tiempo, fmtT, pct) {
+  const porE = {}; cs.forEach(c => { (porE[c.owner || "—"] ||= []).push(c); });
+  const tpls = Array.isArray(comTpl) ? comTpl : [];
+  const filas = Object.entries(porE).map(([o, arr]) => {
+    const r = arr.filter(c => c.respuesta), s = r.filter(c => c.respuesta !== "no");
+    const auto = arr.filter(c => c.auto === "kapso").length, fuera = arr.filter(c => (comK[c.id] || {}).estado === "fuera" || (c.respuesta && c.auto !== "kapso")).length;
+    const t = s.length ? s.reduce((x, c) => x + tiempo(c), 0) / s.length : null;
+    const tp = tpls.filter(e => ejecDeTpl(e.tpl) === o && !e.fallo);
+    const tpN = new Set(tp.map(e => e.tpl + "|" + e.ph)).size;
+    const tpR = new Set(tp.filter(e => tplRespondio(e)).map(e => e.tpl + "|" + e.ph)).size;
+    return { o, n:arr.length, r:r.length, s:s.length, sin:arr.length - r.length, auto, fuera, t, tpN, tpR };
+  }).sort((a, b) => b.n - a.n);
+  const nom = o => o === "Berny" ? "Bernardo" : o;
+  return `<div class="rsec"><div class="rsec-h">Por ejecutivo</div><div class="tablewrap"><table style="min-width:900px"><thead><tr><th><button>Ejecutivo</button></th><th class="num"><button>Mensajes</button></th><th class="num"><button>Contestaron</button></th><th class="num"><button>No contestaron</button></th><th class="num"><button>Sin saber</button></th><th class="num"><button>% contesta</button></th><th class="num"><button>Tardan</button></th><th class="num"><button>Respuesta leída de Kapso</button></th><th class="num"><button>Plantillas enviadas</button></th><th class="num"><button>Respondieron plantilla</button></th></tr></thead><tbody>${filas.map(x => `<tr><td>${x.o === "—" ? "—" : tag(nom(x.o), OWNER_COLOR[x.o] || "gray")}</td><td class="num">${x.n}</td><td class="num">${x.s}</td><td class="num">${x.r - x.s}</td><td class="num">${x.sin ? `<span class="low">${x.sin}</span>` : 0}</td><td class="num"><b class="${x.r && x.s / x.r >= 0.6 ? "good" : x.r && x.s / x.r < 0.35 ? "zero" : "low"}">${pct(x.s, x.r)}</b></td><td class="num">${fmtT(x.t)}</td><td class="num">${x.auto}</td><td class="num">${x.tpN}</td><td class="num">${x.tpN ? `${x.tpR} <span class="muted small">(${pct(x.tpR, x.tpN)})</span>` : "—"}</td></tr>`).join("") || '<tr><td colspan="10" class="muted small">Sin datos todavía</td></tr>'}</tbody></table></div>
+    <div class="small muted" style="margin-top:4px">“Respuesta leída de Kapso” = mensajes cuya respuesta se llenó sola porque la conversación fue por Kapso · plantillas = las que llevan el nombre del ejecutivo al final (…_aitana, …_bernardo, …_ilan)</div></div>`;
+}
+// ¿el cliente respondió después de esa plantilla? (último mensaje del cliente en esa conversación de Kapso, posterior al envío)
+const tplRespondio = e => { const k = kapso[e.ph]; if (!k) return false; const cs = k.convs || []; const cv = e.conv && cs.some(c => c.id === e.conv) ? cs.filter(c => c.id === e.conv) : cs; return cv.some(c => new Date(c.at).getTime() > e.t + 1000); };
+function tablaPlantillas(desde) {
+  if (comTplState === "loading" && !comTpl) return `<div class="rsec"><div class="rsec-h">Por plantilla</div><div class="small muted">Leyendo las plantillas enviadas desde Kapso…</div></div>`;
+  if (comTplState === "error" && !comTpl) return `<div class="rsec"><div class="rsec-h">Por plantilla</div><div class="small muted">No se pudieron leer las plantillas de Kapso ahorita.</div></div>`;
+  const env = (comTpl || []).filter(e => !e.fallo);
+  const porT = {}; env.forEach(e => { (porT[e.tpl] ||= []).push(e); });
+  const pct = (a, b) => b ? Math.round(a / b * 100) + "%" : "—";
+  const filas = Object.entries(porT).map(([n, arr]) => {
+    const dest = new Set(arr.map(e => e.ph)), resp = new Set(arr.filter(tplRespondio).map(e => e.ph));
+    const ult = Math.max(...arr.map(e => e.t));
+    return { n, envios:arr.length, dest:dest.size, resp:resp.size, ult, o:ejecDeTpl(n), info:comTplTxt[n] || null, fallos:(comTpl || []).filter(e => e.tpl === n && e.fallo).length };
+  }).sort((a, b) => b.dest - a.dest);
+  const nom = o => o === "Berny" ? "Bernardo" : o;
+  const fd = t => { const d = new Date(t); return isNaN(d) ? "" : fmtShort(ymd(new Date(d.toLocaleString("en-US", { timeZone:"America/Mexico_City" })))); };
+  return `<div class="rsec"><div class="rsec-h">Por plantilla <span class="muted small" style="font-weight:400">· enviadas desde Kapso (número de Soporte)${desde === "0000" ? " · últimos 90 días" : ""}</span></div><div class="tablewrap"><table style="min-width:900px"><thead><tr><th><button>Plantilla · qué dice</button></th><th><button>Ejecutivo</button></th><th class="num"><button>Se mandó a</button></th><th class="num"><button>Respondieron</button></th><th class="num"><button>% responde</button></th><th class="num"><button>Último envío</button></th></tr></thead><tbody>${filas.map(x => `<tr>
+      <td style="max-width:520px"><details><summary><b>${esc(x.n)}</b></summary><div class="small" style="white-space:pre-wrap;margin-top:6px;padding:8px 10px;background:var(--hover);border-radius:6px">${x.info ? esc(x.info.txt) : '<span class="muted">No encontré el texto de esta plantilla en Kapso</span>'}${x.info && x.info.botones.length ? `<div style="margin-top:6px">${x.info.botones.map(b => tag(b, "gray")).join(" ")}</div>` : ""}</div></details></td>
+      <td>${x.o ? tag(nom(x.o), OWNER_COLOR[x.o] || "gray") : '<span class="muted small">—</span>'}</td>
+      <td class="num">${x.dest} ${x.dest === 1 ? "cliente" : "clientes"}${x.envios !== x.dest ? `<div class="vs">${x.envios} envíos</div>` : ""}${x.fallos ? `<div class="vs zero">${x.fallos} fallidos</div>` : ""}</td>
+      <td class="num">${x.resp}</td>
+      <td class="num"><b class="${x.dest && x.resp / x.dest >= 0.6 ? "good" : x.dest && x.resp / x.dest < 0.35 ? "zero" : "low"}">${pct(x.resp, x.dest)}</b></td>
+      <td class="num small">${esc(fd(x.ult))}</td></tr>`).join("") || '<tr><td colspan="6" class="muted small">No se mandaron plantillas en este periodo</td></tr>'}</tbody></table></div>
+    <div class="small muted" style="margin-top:4px">Pica el nombre para ver el texto · “se mandó a” = clientes distintos · “respondieron” = el cliente escribió en esa conversación de Kapso después de recibir la plantilla</div></div>`;
+}
 function renderComunicacion() {
   const hoy = localToday();
   const desde = comRange === "semana" ? lunesDe(hoy) : comRange === "30" ? ymd(new Date(Date.now() - 29 * 864e5)) : "0000";
+  setTimeout(() => { loadComKapso(); loadComTpl(desde); }, 0);
   const cs = Object.entries(contactos).map(([id, c]) => ({ id, ...c })).filter(c => String(c.at).slice(0, 10) >= desde);
   const resp = cs.filter(c => c.respuesta), si = resp.filter(c => c.respuesta !== "no"), no = resp.filter(c => c.respuesta === "no");
   const tiempo = c => c.respuesta === "mismo" ? 0 : diasHabiles(String(c.at).slice(0, 10), String(c.respAt || c.at).slice(0, 10)) || 1;
@@ -5760,13 +5888,14 @@ function renderComunicacion() {
       ${kp("Contestan el mismo día", pct(si.filter(c => c.respuesta === "mismo").length, si.length), "de los que contestaron")}
       ${kp("Sin respuesta tras 3 intentos", sinResp, "ya no se les vuelve a escribir", "#e03e3e")}
     </div>
+    ${tablaPlantillas(desde)}
+    ${tablaEjecutivos(cs, tiempo, fmtT, pct)}
     ${tabla("Por tipo de mensaje", porCat, "Tipo de mensaje")}
-    ${tabla("Por ejecutivo", porEje, "Ejecutivo")}
     <div class="prog-grid">
       <div class="rsec"><div class="rsec-h">Clientes que casi no contestan</div><div class="tablewrap"><table><thead><tr><th><button>Cliente</button></th><th class="num"><button>Mensajes</button></th><th class="num"><button>Contestó</button></th><th class="num"><button>%</button></th></tr></thead><tbody>${lCli(peores)}</tbody></table></div></div>
       <div class="rsec"><div class="rsec-h">Clientes que sí contestan</div><div class="tablewrap"><table><thead><tr><th><button>Cliente</button></th><th class="num"><button>Mensajes</button></th><th class="num"><button>Contestó</button></th><th class="num"><button>%</button></th></tr></thead><tbody>${lCli(mejores)}</tbody></table></div></div>
     </div>
-    <div class="foot">Cada vez que alguien marca como hecha una tarea de mensaje a cliente, se guarda el mensaje · al siguiente día hábil le llega un recordatorio “¿te contestó?” · si no contestó, la tarea vuelve en Reintentos (máximo ${MAX_INTENTOS} mensajes en ${MAX_INTENTOS} días distintos) · “tardan en contestar” = días hábiles entre el mensaje y la respuesta, según lo que marcan en el recordatorio · clientes con al menos 2 respuestas registradas</div>`;
+    <div class="foot">Cada vez que alguien marca como hecha una tarea de mensaje a cliente, se guarda el mensaje · si se le escribió por Kapso, la respuesta se llena sola con lo que contestó el cliente en Kapso (si no contesta al cierre del siguiente día hábil, cuenta como “no contestó”) · si no se le escribió por Kapso, al siguiente día hábil le llega un recordatorio “¿te contestó?” · si no contestó, la tarea vuelve en Reintentos (máximo ${MAX_INTENTOS} mensajes en ${MAX_INTENTOS} días distintos) · “tardan en contestar” = días hábiles entre el mensaje y la respuesta, según lo que marcan en el recordatorio · clientes con al menos 2 respuestas registradas</div>`;
 }
 
 // ---------- Pagos fallidos (avisos "Pago de vacante fallido" de Slack + plan de créditos con pago vencido) ----------
