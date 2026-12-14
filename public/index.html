@@ -3863,7 +3863,29 @@ const TODO_TIPOS = {
   quejas:{ titulo:"Candidatos dicen que no les contestan o se quejan", instr:"Contactar al cliente: avisarle que sus candidatos reportan que no les responden (o la queja), pedirle que conteste los mensajes de sus postulados en los próximos días y revisar que la vacante siga vigente y con sueldo, horario y dirección correctos." },
 };
 let todoAssigning = false;
-let accOwner = {};
+let accOwner = {}, accOwnerListo = false, asignandoSinDueno = false, asigSinDuenoUlt = 0;
+// (3.7) ninguna cuenta activa se queda “Sin asignar”: en cuanto aparece una vacante activa (o un plan activo) de una cuenta sin ejecutivo,
+// se le asigna a quien tenga menos cuentas activas (antes se esperaba a que le saliera su primera tarea)
+async function asignarCuentasSinDueno() {
+  if (!db || asignandoSinDueno || !accOwnerListo || loadState !== "ok" || !raw.length) return;
+  if (Date.now() - asigSinDuenoUlt < 60 * 1000) return;
+  asignandoSinDueno = true; asigSinDuenoUlt = Date.now();
+  try {
+    const { activas } = cuentasActivas();
+    const internas = new Set(raw.filter(r => /@chambas\.ai$/i.test(r.email || "")).map(r => r.acc));
+    const sin = [...activas].filter(acc => acc && !internas.has(acc) && !ejecDeCuenta(acc));
+    for (const acc of sin) {
+      const telO = typeof telOwnerDeCuenta === "function" ? telOwnerDeCuenta(acc) : null;
+      const owner = ejecValido(telO) && telO !== "Rodrigo" ? telO : pickCuenta();
+      const doc = { owner, at:hoyMx(), por:"cuenta activa sin asignar" };
+      const ref = db.collection("todo_owner").doc(acc);
+      let ok = false;
+      if (typeof ref.claim === "function") { try { ok = await ref.claim(doc); } catch (_) { ok = false; } } else { try { await ref.set(doc); ok = true; } catch (_) {} }
+      if (ok) accOwner = { ...accOwner, [acc]:doc };
+    }
+    if (sin.length) render();
+  } finally { asignandoSinDueno = false; }
+}
 // solo Rodrigo y Berny pueden ser dueños de una cuenta; Moy solo tiene sus tareas fijas (upsells, reactivar, compras)
 const ejecValido = o => TODO_OWNERS.includes(o);
 // dueño de la cuenta en una fecha: los clientes de Rodrigo pasan a Aitana desde el 3 dic
@@ -6297,6 +6319,7 @@ function visible() {
 }
 
 function render() {
+  if (typeof asignarCuentasSinDueno === "function" && accOwnerListo && loadState === "ok") setTimeout(() => asignarCuentasSinDueno(), 0);
   // no perder lo que alguien está escribiendo cuando la vista se vuelve a dibujar
   const ae = document.activeElement, fid = ae && ae.id && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") ? ae.id : null;
   const keep = {}; ["kn-txt"].forEach(id => { const el = document.getElementById(id); if (el) keep[id] = el.value; });
@@ -6349,7 +6372,7 @@ function renderInner() {
   const head = COLS.map(c => `<th class="${c.num ? "num" : ""}"><button data-sort="${c.k}">${esc(c.label)}<span class="arr">${sort.k === c.k ? (sort.dir === "asc" ? "↑" : "↓") : ""}</span></button></th>`).join("");
   const body = list.slice(0, shown).map(r => `<tr data-open="${r.id}">
     <td><div class="vcell"><span class="emocol"><span class="emo" title="${esc(r.puesto || "Sin tipo de puesto")}">${emo(r.puesto)}</span>${vacDot(r)}</span><div><div class="v-name">${esc(r.vacante)}</div><div class="v-co">${esc(r.empresa)}</div>${r.email ? `<div class="v-mail">${esc(r.email)}</div>` : ""}${r.tel ? `<div class="v-mail"><a class="tel" href="https://wa.me/${esc(r.wa)}" target="_blank" rel="noopener" title="Abrir en WhatsApp">${esc(r.tel)}</a></div>` : ""}</div></div></td>
-    <td class="small" style="white-space:nowrap">${r.ejec ? `<span class="tag ${OWNER_COLOR[r.ejecO] || "gray"}">${esc(r.ejec)}</span>` : '<span class="muted" title="Se le asigna en cuanto le salga su primera tarea">Sin asignar</span>'}</td>
+    <td class="small" style="white-space:nowrap">${r.ejec ? `<span class="tag ${OWNER_COLOR[r.ejecO] || "gray"}">${esc(r.ejec)}</span>` : '<span class="muted" title="Se está asignando a quien tenga menos cuentas activas">Asignando…</span>'}</td>
     <td><button class="pauta-btn" data-pauta="${r.id}" aria-label="Cambiar pauta">${pautaTag(r)}</button>${r.pauta !== "Pautada" ? (pautaReq[r.id] && pautaReq[r.id].decision === "si" && pautaReq[r.id].estado === "pendiente" ? `<div style="margin-top:6px">${tag("Pauta solicitada", "blue")}</div>` : `<div style="margin-top:6px"><button class="linkbtn small" data-solpauta="${esc(r.id)}">Solicitar pauta</button></div>`) : ""}</td>
     <td><div class="kcell">${waBtn(r)}${kapsoBtn(r.wa)}${r.kapso ? `<span class="tag ${r.kapso.fromThem ? "red" : "blue"}" title="${esc((r.kapso.fromThem ? "El último mensaje lo mandó el cliente" : "El último mensaje lo mandó Kapso") + " · " + r.kapso.count + (r.kapso.count === 1 ? " conversación" : " conversaciones") + " en " + KAPSO_DAYS + " días")}">💬 ${esc(fmtDate(mxDate(r.kapso.at)))}</span>` : `<span class="muted">${kapsoState === "loading" ? "…" : "—"}</span>`}</div></td>
     <td class="num"><span class="${r.post === 0 ? "zero" : ""}">${r.post}</span></td>
@@ -6579,7 +6602,7 @@ async function initDb() {
   db.collection("seg_kapso").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); segK = n; render(); }, () => {});
   db.collection("tickets").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); tkCls = { ...n, ...Object.fromEntries(Object.entries(tkCls).filter(([k, v]) => !n[k] || (n[k].at || 0) < (v.at || 0))) }; render(); }, () => {});
   db.collection("pauta_req").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); pautaReq = n; render(); setTimeout(alertasPorPautar, 1500); }, () => {});
-  db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; render(); }, () => {});
+  db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; accOwnerListo = true; render(); }, () => {});
   db.collection("renov_fecha").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); renovFechas = n; render(); }, () => {});
   db.collection("ro_2500").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); ro2500 = n; render(); }, () => {});
   db.collection("resp_feel").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); feel = n; render(); }, () => {});
