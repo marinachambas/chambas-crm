@@ -352,7 +352,7 @@ tr.daytoday td{background:var(--hover)}
 .todo-gtabs .n{margin-left:6px;color:var(--text-3);font-variant-numeric:tabular-nums}
 .todo-type{margin-bottom:14px}
 .todo-type-h{font-size:15px;margin-bottom:2px}
-.todo-instr{font-size:13px;color:var(--text-2);margin-bottom:8px}
+.todo-instr{font-size:13px;color:var(--text-2);margin-bottom:8px;white-space:pre-line}
 .todo-item{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px}
 .todo-item.done{opacity:.6}
 .todo-item.done .todo-body > div:first-child{text-decoration:line-through}
@@ -3411,13 +3411,15 @@ function todoTasks() {
       } else if (cancDState === "loading" || cancDState === "waiting" || cancDState === "idle") numsLines.push(`<span class="muted">📊 Cargando números de la vacante…</span>`);
       tasks.push({ key:`cancel6:${acc}:${ult.slice(0, 10)}`, acc, grupo:"Cancelaciones", tipo:"cancel6", a, asig:asigCancel(ult), peso:Number(String(ult).replace(/\D/g, "").slice(0, 12)) || 0,
         lines:[`Canceló ${cs.length === 1 ? "su suscripción" : cs.length + " suscripciones"} el ${esc(fmtShort(ult.slice(0, 10)))} · ${esc(vacs.join(", "))}`, `Motivo: ${esc(motivos.join(" · ") || "sin motivo")}`, ...numsLines, kapsoLine(a.wa, ult.slice(0, 10))],
-        msg:o => tipoMot === "candidatos"
-          ? `Hola, soy ${o} de Chambas 👋 Vi que cancelaste la renovación de "${vac}" porque ${problema}. Lo sentimos mucho y queremos ayudarte: te ofrecemos 50% de descuento para que vuelvas a publicar tu vacante, y le vamos a dar mayor difusión para que te lleguen más candidatos. ¿Te interesa que te ayude a reactivarla?`
+        // (3.7) primero entender por qué cancelaron (“¿qué hubiéramos podido hacer mejor?”) y, si aplica, ofrecer 20% con 20OFF (luego 35OFF y 50OFF a mano)
+        msg:o => { const pn = String(cs[0].quien || "").trim(); const nom = pn && !/@/.test(pn) && pn !== a.empresa ? " " + pn.split(/\s+/)[0] : ""; const emp = a.empresa && !/@/.test(a.empresa) ? ` de ${a.empresa}` : "";
+          return tipoMot === "candidatos"
+          ? `Hola${nom}, soy ${o} de Chambas 👋 Vi que cancelaste la renovación de "${vac}"${emp} y me dio pena saber que fue porque ${problema}. Me encantaría entender mejor qué pasó: ¿qué hubiéramos podido hacer mejor para ayudarte a encontrar a la persona que buscabas? Si te animas a darnos otra oportunidad, te puedo dar 20% de descuento para volver a publicar con el código 20OFF.`
           : tipoMot === "presupuesto"
-          ? `Hola, soy ${o} de Chambas 👋 Vi que cancelaste la renovación de "${vac}" por presupuesto. Entendemos perfecto. Para ayudarte, te ofrecemos 50% de descuento para que vuelvas a publicar cuando lo necesites, y le daremos mayor difusión a tu vacante. ¿Te gustaría aprovecharlo?`
+          ? `Hola${nom}, soy ${o} de Chambas 👋 Vi que cancelaste la renovación de "${vac}"${emp} por presupuesto, lo entiendo perfecto. ¿Hay algo que hubiéramos podido hacer mejor para que valiera más la pena? Si te sirve, te puedo dar 20% de descuento para que vuelvas a publicar cuando lo necesites con el código 20OFF.`
           : tipoMot === "cubrio"
-          ? `Hola, soy ${o} de Chambas 👋 Vi que cancelaste la renovación de "${vac}" porque ya la cubriste, ¡felicidades! 🎉 ¿Todo bien con la contratación? Cuando necesites volver a contratar aquí estamos para ayudarte.`
-          : `Hola, soy ${o} de Chambas 👋 Vi que cancelaste la renovación de "${vac}". ¿Todo bien? Nos ayudaría mucho saber cómo te fue y si hay algo en lo que te podamos apoyar.` });
+          ? `Hola${nom}, soy ${o} de Chambas 👋 Vi que cancelaste la renovación de "${vac}"${emp} porque ya la cubriste, ¡muchas felicidades! 🎉 ¿Cómo te fue con la contratación? Si hay algo que hubiéramos podido hacer mejor, me encantaría saberlo. Cuando necesites volver a contratar, aquí estamos para ayudarte.`
+          : `Hola${nom}, soy ${o} de Chambas 👋 Vi que cancelaste la renovación de "${vac}"${emp}. Me encantaría entender qué pasó: ¿qué hubiéramos podido hacer mejor? Tu opinión nos ayuda mucho a mejorar, y si hay algo en lo que te pueda apoyar, aquí estoy.`; } });
     });
   }
   cohRows.forEach(c => {
@@ -3856,7 +3858,7 @@ const TODO_TIPOS = {
   otra:{ titulo:"Tareas prioritarias", instr:"Tareas prioritarias (⚠️). Márcalas como hechas cuando las termines." },
   pack0:{ titulo:"Cuentas sin publicar vacante", instr:"Contactar para presionar a publicar: ayúdales a subir su primera vacante y recuérdales que tienen 5 créditos pagados." },
   vac0:{ titulo:"Vacantes sin postulados", instr:"Revisar la vacante: que el sueldo sea competitivo para el puesto y la zona, que el puesto esté bien clasificado, que la dirección sea correcta, que los filtros de la pre-entrevista no sean demasiado duros y que la descripción sea clara. Ajustarla (o pautarla) y avisarle al cliente qué se cambió." },
-  cancel6:{ titulo:"Cancelaron su suscripción (últimos 3 días)", instr:"Mandar mensaje de seguimiento. Si cancelaron por falta de candidatos (pocos, no se presentaron, no contestaron o no cumplían el perfil) o por presupuesto: ofrecer 50% de descuento para volver a publicar y mayor difusión. Si ya la cubrieron: felicitarlos y dejar la puerta abierta. Revisa antes si ya hablaron con Kapso para no repetir. El botón de WhatsApp abre con el mensaje escrito." },
+  cancel6:{ titulo:"Cancelaron su suscripción (últimos 3 días)", instr:"Escríbeles desde el WhatsApp de Soporte, NO desde Kapso. Antes, revisa en Kapso si ya hablaron con nosotros para no repetir.\nSé muy amable y personaliza el mensaje al máximo (su nombre, su empresa, el puesto que publicaron); nada genérico. El botón de WhatsApp abre con un mensaje sugerido: úsalo como base y ajústalo a cada cliente.\n1. Entiende por qué cancelaron: pregúntalo desde un “¿qué hubiéramos podido hacer mejor?”, no como reclamo. Escucha y haz preguntas para entender el motivo; nos sirve para mejorar.\n2. Según lo que te digan: si ya cubrieron la vacante, felicítalos y déjales la puerta abierta. Si fue por falta de candidatos (pocos, no se presentaron, no contestaron o no cumplían el perfil) o por presupuesto, ofrece volver a publicar con descuento, de menos a más: primero 20% con el código 20OFF; si no les convence, 35% con 35OFF; como última opción, 50% con 50OFF.\n3. Anota lo que te digan en las notas del cliente." },
   seg8:{ titulo:"Seguimiento de 8 días", instr:"Mandar mensaje de seguimiento preguntando si necesitan ayuda con algo. El botón de WhatsApp ya abre con el mensaje escrito; ajústalo si hace falta." },
   seg10:{ titulo:"Seguimiento de 10 días", instr:"Mandar mensaje de seguimiento preguntando si necesitan ayuda con algo. El botón de WhatsApp ya abre con el mensaje escrito; ajústalo si hace falta." },
   seg15:{ titulo:"Seguimiento de 15 días", instr:"Mandar mensaje de seguimiento con cómo van sus postulaciones y asistencias. El botón de WhatsApp ya abre con el mensaje escrito con sus números." },
