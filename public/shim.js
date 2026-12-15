@@ -59,7 +59,13 @@
     }
   }
   let fallos = 0;
-  const schedule = (ms = 50) => { clearTimeout(timer); timer = setTimeout(async () => { try { await poll(); schedule(30000); } catch (_) { schedule(Math.min(30000, 3000 * fallos)); } }, ms); };
+  // para no gastar el límite de la base: se revisa cada 60 s solo mientras la pestaña está a la vista;
+  // si está en segundo plano no se consulta nada, y al volver a la pestaña se actualiza de inmediato
+  const visible = () => typeof document === "undefined" || !document.hidden;
+  const schedule = (ms = 50) => { clearTimeout(timer); timer = setTimeout(async () => {
+    if (!visible()) { schedule(60000); return; }
+    try { await poll(); schedule(60000); } catch (_) { schedule(Math.min(120000, 10000 * fallos)); } }, ms); };
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (visible()) schedule(50); });
   const ensure = n => cols[n] || (cols[n] = { ver:null, docs:{}, listeners:new Set() });
   const db = {
     collection(name) {
