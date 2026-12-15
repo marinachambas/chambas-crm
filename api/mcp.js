@@ -17,6 +17,12 @@ async function cached(key, ms, fn) {
 const KAPSO_TOOLS = new Set(["list_whatsapp_conversations", "kapso_inbox_read", "list_whatsapp_messages", "list_whatsapp_templates", "list_whatsapp_broadcasts", "list_whatsapp_broadcast_recipients"]); // solo lectura
 // Única excepción a las tablas de candidatos (decisión de Marina, 8 dic): nombre y teléfono SOLO de los candidatos que dijeron
 // "me contrataron" en los últimos 60 días, en vacantes activas y que el cliente todavía no confirma. Consulta fija: no recibe SQL de afuera.
+const SQL_CONTRATADOS_FECHAS = `SELECT encode(sha256(RIGHT(regexp_replace(COALESCE(NULLIF(e.phone,''), l.phone),'\\D','','g'),10)::bytea),'hex') h, COALESCE(u."adminId", u.id)::text acc, v.name panel, COALESCE(vs.title, v.name) titulo, v.status, COALESCE(NULLIF(TRIM(u.name),''), u.email) reclutador, u.email reclutador_mail, COALESCE(adm.email, u.email) cuenta_mail, to_char(MAX(c.answered_at) AT TIME ZONE 'America/Mexico_City','YYYY-MM-DD HH24:MI') marco
+FROM interview i JOIN vacancy v ON v.id = i."vacancyId" JOIN "user" u ON u.id = v."userId" LEFT JOIN "user" adm ON adm.id = u."adminId" LEFT JOIN vacancy_structured vs ON vs.vacancy_id::text = v.id::text
+LEFT JOIN employee e ON e.id = i."employeeId" LEFT JOIN leads l ON l.id = i."leadId"
+JOIN check_in c ON c.interview_id = i.id AND c.outcome_code = 'hired'
+WHERE i.deleted_at IS NULL AND v.deleted_at IS NULL AND c.answered_at > NOW() - interval '120 days' AND COALESCE(NULLIF(e.phone,''), l.phone) IS NOT NULL
+GROUP BY 1,2,3,4,5,6,7,8`;
 const SQL_CONTRATADOS_CONTACTO = `SELECT i.id::text iid,
   COALESCE(NULLIF(TRIM(e.name), ''), NULLIF(TRIM(l.name), ''), NULLIF(TRIM(CONCAT_WS(' ', l.first_name, l.last_name)), '')) cand_nombre,
   COALESCE(NULLIF(e.phone, ''), l.phone) cand_tel
@@ -56,6 +62,9 @@ module.exports = requireAuth(async (req, res) => {
   const { server, tool, args = {} } = await body(req);
   let payload;
   if (server === "Chambas" && tool === "contratados_contacto") payload = await cached("contratados_contacto", 10 * 60 * 1000, () => sqlFija(SQL_CONTRATADOS_CONTACTO));
+  // (3.7) datos de cada contratación para las tareas de respuesta: fecha en que el candidato dijo “me contrataron”, nombre de la vacante
+  // en el panel, reclutador asignado y correo de la cuenta. El candidato se identifica solo con un hash de su teléfono (no se manda ni el teléfono ni el nombre)
+  else if (server === "Chambas" && tool === "contratados_fechas") payload = await cached("contratados_fechas", 10 * 60 * 1000, () => sqlFija(SQL_CONTRATADOS_FECHAS));
   else if (server === "Chambas" && tool === "execute_read_query") payload = await cached("sql:" + args.query + ":" + args.max_rows, 60 * 1000, () => sql(args.query, args.max_rows));
   else if (server === "Kapso" && KAPSO_TOOLS.has(tool)) {
     if (!process.env.KAPSO_API_KEY) throw new Error("Falta KAPSO_API_KEY");
