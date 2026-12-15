@@ -535,7 +535,7 @@ iv AS (
   FROM interview i WHERE i.deleted_at IS NULL AND i."vacancyId" IN (SELECT id FROM act)
   GROUP BY 1
 )
-SELECT v.id, COALESCE(u."adminId", u.id)::text acc, c.name empresa, COALESCE(vs.title, v.name) vacante, u.email, jp.name puesto,
+SELECT v.id, COALESCE(u."adminId", u.id)::text acc, c.name empresa, COALESCE(vs.title, v.name) vacante, v.name nombre_panel, u.email, jp.name puesto,
   COALESCE(u.lada, adm.lada) lada, COALESCE(u.phone, adm.phone) phone,
   vs.sueldo_monto, vs.sueldo_calificador, vs.sueldo_frecuencia, v.salary,
   v.formatted_address dir,
@@ -3558,7 +3558,7 @@ function todoTasks() {
     const r = raw.find(v => v.id === vid); if (!r || r.jobType === "ai_work") return;
     if (noContactar[r.acc] || /@chambas\.ai$/i.test(r.email || "")) return;
     const n = cs.length;
-    tasks.push({ key:`contrato:${vid}:${laboral(hoy)}`, acc:r.acc, grupo:"Contrataciones", tipo:"contrato", a:{ empresa:r.empresa, email:r.email, tel:r.tel, wa:r.wa }, peso:n, vac:r.vacante, cands:cs,
+    tasks.push({ key:`contrato:${vid}:${laboral(hoy)}`, acc:r.acc, grupo:"Contrataciones", tipo:"contrato", a:{ empresa:r.empresa, email:r.email, tel:r.tel, wa:r.wa }, peso:n, vac:r.nombrePanel || r.vacante, cands:cs,
       head:`Confirmar contratación con <b>${esc(r.empresa)}</b> · ${esc(r.vacante)}`,
       lines:[`<span class="tag green">🎉 ${n} ${n === 1 ? "candidato marcó" : "candidatos marcaron"} que ${n === 1 ? "lo contrataron" : "los contrataron"}</span> · ${cs.map(c => `<b>${esc(fmtShort(String(c.marco).slice(0, 10)))}${String(c.marco).length > 10 ? ", " + esc(String(c.marco).slice(11, 16)) : ""}</b>`).sort().join(" · ")}${cs.some(c => !esSi(c.marco_exacto)) && contrColAprox ? " (aprox.)" : ""}`,
         `${emo(r.puesto)} ${esc(r.puesto || "")} · ${r.post} postulados · ${r.asist} asistencias · ${r.contr} contratados en el CRM`,
@@ -3591,7 +3591,7 @@ function todoTasks() {
       const porCand = {}; nuevos.forEach(it => { const c = candId(it); if (!porCand[c] || it.d > porCand[c].d) porCand[c] = it; });
       x.n = {}; Object.values(porCand).forEach(it => { x.n[it.k] = (x.n[it.k] || 0) + 1; });
       const total = cands.size;
-      tasks.push({ key:`reporte:${vid}:${laboral(hoy)}`, acc:r.acc, grupo:"Retro candidatos", tipo:"reporte", a:{ empresa:r.empresa, email:r.email, tel:r.tel, wa:r.wa }, peso:total, vac:r.vacante,
+      tasks.push({ key:`reporte:${vid}:${laboral(hoy)}`, acc:r.acc, grupo:"Retro candidatos", tipo:"reporte", a:{ empresa:r.empresa, email:r.email, tel:r.tel, wa:r.wa }, peso:total, vac:r.nombrePanel || r.vacante,
         resumen:resumenReportes(x.n), nRep:total, candTxt:`${total} ${total === 1 ? "candidato" : "candidatos"}`,
         head:`Confirmar si sigue abierta la vacante <b>${esc(r.vacante)}</b> · ${esc(r.empresa)}`,
         lines:[`${total} ${total === 1 ? "candidato reportó" : "candidatos reportaron"}: ${esc(resumenReportes(x.n))}`, corte ? `<span class="muted">Ya se le mandó el template el ${esc(fmtShort(corte))}; estos son candidatos nuevos desde entonces</span>` : ""].filter(Boolean) });
@@ -3744,10 +3744,11 @@ function todoTasks() {
   // 15) Seguimiento 8 y 15 días: en el To-do solo sale cuando el cliente RESPONDIÓ al template que se le mandó desde Kapso
   // 16) Confirmar contratación: lo que contestó el cliente a los botones del template → tarea según la respuesta
   segResp.filter(x => x.tipo === "contr").forEach(x => {
-    const ph = x.ph, r = raw.find(v => normPh(v.wa) === ph) || {};
+    const ph = x.ph, r = cuentaPorTel(ph);
     const clasif = t => /s[ií]\s*fue\s*contratad/i.test(t) ? "contr_si" : /no\s*fue\s*contratad/i.test(t) ? "contr_no" : /no\s*es\s*mi\s*[aá]rea/i.test(t) ? "contr_area" : "contr_otro";
     const tipos = [...new Set((x.resps || [{ txt:x.reply }]).map(m => clasif(m.txt)))];
     const tipo = tipos.find(t => t !== "contr_otro") || "contr_otro";
+    const ambas = tipos.includes("contr_si") && tipos.includes("contr_no");
     const base = `contrresp:${x.conv}:${x.sentSec}`, d0 = todoDocs[base];
     const key = d0 && d0.done && d0.doneAt && x.replyAt > isoDeMx(d0.doneAt) ? `${base}:${x.replyAt.slice(0, 16)}` : base;
     const emp = r.empresa || x.nombre || "+" + ph;
@@ -3760,13 +3761,13 @@ function todoTasks() {
         : tipo === "contr_no" ? `Marcar como no contratado${cands.length ? ` a <b>${esc(cands.join(", "))}</b>` : ""} en la cuenta de <b>${esc(emp)}</b>`
         : tipo === "contr_area" ? `Averiguar con quién confirmar la contratación${cands.length ? ` de <b>${esc(cands.join(", "))}</b>` : ""} · <b>${esc(emp)}</b>`
         : `Revisar la respuesta de <b>${esc(emp)}</b> a la confirmación de contratación`,
-      lines:[...(tipo === "contr_si" || tipo === "contr_no" ? [`🔑 Entrar a la cuenta con: <b>${esc(r.email || "(no encontré el correo de esta cuenta)")}</b>${r.email ? ` <button class="linkbtn small" data-copymail="${esc(r.email)}">Copiar</button>` : ""}`] : []),
+      lines:[...lineaPanel(r.acc, x.content), ...(ambas ? [`<span class="zero">⚠️ Picó “Sí fue contratado” y también “No fue contratado”: confírmalo con el cliente antes de marcarlo</span>`] : []), ...(tipo === "contr_si" || tipo === "contr_no" ? [`🔑 Entrar a la cuenta con: <b>${esc(r.email || "(no encontré el correo de esta cuenta)")}</b>${r.email ? ` <button class="linkbtn small" data-copymail="${esc(r.email)}">Copiar</button>` : ""}`] : []),
         `<b>Respondió</b> ${(x.resps || []).length > 1 ? x.resps.map(m => `“${esc(String(m.txt || "").slice(0, 120))}” (${esc(fechaHora(m.at))})`).join(" · ") : `el ${esc(fechaHora(x.replyAt))}: “${esc(String(x.reply || "(mensaje sin texto)").slice(0, 300))}”`}`,
         `<span class="muted">Le mandamos el ${esc(fechaHora(x.sentAt))} (${esc(x.template)}${(x.envs || []).length > 1 ? `, ${x.envs.length} mensajes` : ""}): “${esc(String(x.content || "").slice(0, 300))}${String(x.content || "").length > 300 ? "…" : ""}”</span>`] });
   });
   // 17) Reportes de candidatos: el cliente contestó (respuesta abierta) → revisar y actualizar la vacante
   segResp.filter(x => x.tipo === "rep").forEach(x => {
-    const ph = x.ph, r = raw.find(v => normPh(v.wa) === ph) || {};
+    const ph = x.ph, r = cuentaPorTel(ph);
     const base = `represp:${x.conv}:${x.sentSec}`, d0 = todoDocs[base];
     const key = d0 && d0.done && d0.doneAt && x.replyAt > isoDeMx(d0.doneAt) ? `${base}:${x.replyAt.slice(0, 16)}` : base;
     const emp = r.empresa || x.nombre || "+" + ph;
@@ -3775,7 +3776,7 @@ function todoTasks() {
       asig:asignacionTicket(x.replyAt) > hoy ? hoy : asignacionTicket(x.replyAt),
       a:{ empresa:emp, email:r.email || "", tel:r.tel || "+" + ph, wa:ph },
       head:`Revisar la respuesta de <b>${esc(emp)}</b> sobre ${vacs.length > 1 ? "sus vacantes" : "su vacante"}${vacs.length ? ` <b>${esc(vacs.join(", "))}</b>` : ""} y actualizarla`,
-      lines:[...(r.email ? [`🔑 Entrar a la cuenta con: <b>${esc(r.email)}</b> <button class="linkbtn small" data-copymail="${esc(r.email)}">Copiar</button>`] : []),
+      lines:[...lineaPanel(r.acc, x.content), ...(r.email ? [`🔑 Entrar a la cuenta con: <b>${esc(r.email)}</b> <button class="linkbtn small" data-copymail="${esc(r.email)}">Copiar</button>`] : []),
         `<b>Respondió</b> ${(x.resps || []).length > 1 ? x.resps.map(m => `“${esc(String(m.txt || "").slice(0, 160))}” (${esc(fechaHora(m.at))})`).join(" · ") : `el ${esc(fechaHora(x.replyAt))}: “${esc(String(x.reply || "(mensaje sin texto)").slice(0, 400))}”`}`,
         `<span class="muted">Le mandamos el ${esc(fechaHora(x.sentAt))} (${esc(x.template)}${(x.envs || []).length > 1 ? `, ${x.envs.length} mensajes` : ""}): “${esc(String(x.content || "").slice(0, 300))}${String(x.content || "").length > 300 ? "…" : ""}”</span>`] });
   });
@@ -3865,6 +3866,75 @@ const TODO_TIPOS = {
   quejas:{ titulo:"Candidatos dicen que no les contestan o se quejan", instr:"Contactar al cliente: avisarle que sus candidatos reportan que no les responden (o la queja), pedirle que conteste los mensajes de sus postulados en los próximos días y revisar que la vacante siga vigente y con sueldo, horario y dirección correctos." },
 };
 let todoAssigning = false;
+// (3.7) datos de la cuenta por teléfono: primero de las vacantes activas; si la vacante ya no está activa, de cuentas, paquetes
+// o, al final, directo de la tabla de usuarios (correo para entrar a la cuenta)
+let telUsers = {}, telUsersPend = new Set(), telUsersCorriendo = false;
+// (3.7) nombre de la vacante TAL CUAL la tiene el cliente en su panel (v.name), para las respuestas a contrataciones y reportes
+// que ya se mandaron con el título público: se busca entre las vacantes de su cuenta con ese título; si hay varias, gana la que tiene candidatos que dijeron “me contrataron”
+let panelVac = {}, panelVacCorriendo = false, panelVacPend = new Map();
+function panelDe(acc, titulo, cand) {
+  if (!acc || !titulo || String(acc).startsWith("tel:")) return null;
+  const k = acc + "|" + titulo.toLowerCase();
+  if (k in panelVac) return panelVac[k];
+  panelVacPend.set(k, { acc, titulo }); setTimeout(cargarPanelVac, 0); return undefined;
+}
+async function cargarPanelVac() {
+  if (panelVacCorriendo || !panelVacPend.size || !mcp) return;
+  panelVacCorriendo = true;
+  const lote = [...panelVacPend.entries()].slice(0, 40); lote.forEach(([k]) => panelVacPend.delete(k));
+  const esc_ = x => String(x).replace(/'/g, "''");
+  try {
+    const conds = lote.map(([, x]) => `(COALESCE(u."adminId", u.id)::text = '${esc_(x.acc)}' AND lower(TRIM(COALESCE(vs.title, v.name))) = lower(TRIM('${esc_(x.titulo)}')))`).join(" OR ");
+    const q = `SELECT COALESCE(u."adminId", u.id)::text acc, COALESCE(vs.title, v.name) titulo, v.name panel, v.status,
+      (SELECT COUNT(*) FROM interview i JOIN check_in c ON c.interview_id = i.id AND c.outcome_code = 'hired' WHERE i."vacancyId" = v.id AND i.deleted_at IS NULL AND c.answered_at > NOW() - interval '60 days') contr
+      FROM vacancy v JOIN "user" u ON u.id = v."userId" LEFT JOIN vacancy_structured vs ON vs.vacancy_id::text = v.id::text WHERE v.deleted_at IS NULL AND (${conds})`;
+    const res = await mcp.callTool(SERVER, "execute_read_query", { query:q, max_rows:500 }, { cache:{ staleTime:30 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
+    let rows = res && res.payload; if (typeof rows === "string") { try { rows = JSON.parse(rows); } catch (_) {} } if (!Array.isArray(rows)) rows = [];
+    const n = { ...panelVac };
+    lote.forEach(([k, x]) => {
+      const vs = rows.filter(r => r.acc === x.acc && String(r.titulo || "").trim().toLowerCase() === x.titulo.trim().toLowerCase());
+      const conC = vs.filter(r => Number(r.contr) > 0);
+      const elegidas = conC.length ? conC : vs;
+      n[k] = elegidas.length ? [...new Set(elegidas.map(r => String(r.panel || "").trim()))] : [];
+    });
+    panelVac = n; render();
+  } catch (_) { lote.forEach(([k]) => { panelVac[k] = []; }); }
+  panelVacCorriendo = false;
+}
+const lineaPanel = (acc, content) => {
+  const m = String(content || "").match(/vacante\s+[“"]([^”"]+)[”"]/i); if (!m) return [];
+  const titulo = m[1].trim(), p = panelDe(acc, titulo);
+  if (p === undefined) return [`<span class="muted">📋 Buscando el nombre de la vacante en su panel…</span>`];
+  if (!p || !p.length) return [];
+  if (p.length === 1) return [`📋 Vacante en su panel: <b>${esc(p[0])}</b>`];
+  return [`📋 En su panel puede ser: ${p.map(x => `<b>${esc(x)}</b>`).join(" · ")}`];
+};
+function cuentaPorTel(ph) {
+  ph = normPh(ph); if (!ph) return {};
+  const r = raw.find(v => normPh(v.wa) === ph); if (r && r.email) return r;
+  const k = riskRows.find(a => normPh(a.wa) === ph); if (k && k.email) return { acc:k.acc, empresa:k.empresa, email:k.email, tel:k.tel || "+" + ph, wa:ph };
+  const p = packRows.find(a => normPh(a.wa) === ph); if (p && p.email) return { acc:p.acc, empresa:p.empresa, email:p.email, tel:p.tel, wa:ph };
+  if (telUsers[ph]) return { ...telUsers[ph], ...(r || {}), email:telUsers[ph].email };
+  if (!(ph in telUsers)) { telUsersPend.add(ph); setTimeout(cargarTelUsers, 0); }
+  return r || {};
+}
+async function cargarTelUsers() {
+  if (telUsersCorriendo || !telUsersPend.size || !mcp) return;
+  telUsersCorriendo = true;
+  const phs = [...telUsersPend].filter(p => /^\d{8,15}$/.test(p)).slice(0, 200); telUsersPend = new Set();
+  try {
+    const lista = phs.map(p => `'${p}'`).join(",");
+    const q = `SELECT COALESCE(u.lada,'') || u.phone ph, COALESCE(u."adminId", u.id)::text acc, COALESCE(a.email, u.email) email, COALESCE(NULLIF(TRIM(c.name),''), NULLIF(TRIM(u.name),''), u.email) empresa
+      FROM "user" u LEFT JOIN "user" a ON a.id = u."adminId" LEFT JOIN LATERAL (SELECT c.name FROM vacancy v JOIN company c ON c.id = v."companyId" WHERE v."userId" = u.id ORDER BY v.created_at DESC LIMIT 1) c ON true
+      WHERE u.deleted_at IS NULL AND (COALESCE(u.lada,'') || u.phone) IN (${lista})`;
+    const res = await mcp.callTool(SERVER, "execute_read_query", { query:q, max_rows:500 }, { cache:{ staleTime:30 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
+    let rows = res && res.payload; if (typeof rows === "string") { try { rows = JSON.parse(rows); } catch (_) {} } if (!Array.isArray(rows)) rows = [];
+    const n = { ...telUsers }; phs.forEach(p => { n[p] = null; });
+    rows.forEach(x => { const p = normPh(x.ph); if (p && x.email) n[p] = { acc:x.acc, email:x.email, empresa:String(x.empresa || "").trim(), tel:"+" + p, wa:p }; });
+    telUsers = n; render();
+  } catch (_) { phs.forEach(p => { telUsers[p] = null; }); }
+  telUsersCorriendo = false;
+}
 let accOwner = {}, accOwnerListo = false, asignandoSinDueno = false, asigSinDuenoUlt = 0;
 // (3.7) ninguna cuenta activa se queda “Sin asignar”: en cuanto aparece una vacante activa (o un plan activo) de una cuenta sin ejecutivo,
 // se le asigna a quien tenga menos cuentas activas (antes se esperaba a que le saliera su primera tarea)
@@ -6287,7 +6357,7 @@ function normalize(r) {
   const m = r.sueldo_monto;
   const sueldo = m != null && m !== "" ? `${r.sueldo_calificador ? r.sueldo_calificador + " " : ""}$${Number(m).toLocaleString("es-MX")} ${r.sueldo_frecuencia || ""}`.trim() : (r.salary || "");
   return {
-    id:r.id, acc:r.acc || "", vacante:(r.vacante || "Sin título").trim(), empresa:(r.empresa || "Sin empresa").trim(), email:r.email || "",
+    id:r.id, acc:r.acc || "", vacante:(r.vacante || "Sin título").trim(), nombrePanel:String(r.nombre_panel || r.vacante || "").trim(), empresa:(r.empresa || "Sin empresa").trim(), email:r.email || "",
     puesto:r.puesto || "", sueldo, estado:estadoFrom(r.dir), post, real:post - desc,
     plan:PLAN[r.plan_type] || r.plan_type || "Sin pago registrado", sub:subFrom(r.sub_status, r.sub_cancel),
     vence:r.vence ? String(r.vence).slice(0, 10) : "", dias:r.dias == null ? null : num(r.dias),
