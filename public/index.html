@@ -3869,6 +3869,33 @@ let todoAssigning = false;
 // (3.7) datos de la cuenta por teléfono: primero de las vacantes activas; si la vacante ya no está activa, de cuentas, paquetes
 // o, al final, directo de la tabla de usuarios (correo para entrar a la cuenta)
 let telUsers = {}, telUsersPend = new Set(), telUsersCorriendo = false;
+// (3.7) tareas que se guardaron sin teléfono (p. ej. cancelaciones de días anteriores): se completa el WhatsApp con la cuenta o con el correo
+let mailUsers = {}, mailUsersPend = new Set(), mailUsersCorriendo = false;
+function conTelefono(a, acc) {
+  if (a.wa) return a;
+  const mail = String(a.email || "").toLowerCase().trim();
+  const r = (acc && (raw.find(v => v.acc === acc && v.wa) || riskByAcc[acc] || packRows.find(p => p.acc === acc && p.wa))) || null;
+  if (r && r.wa) return { ...a, wa:r.wa, tel:r.tel || "+" + r.wa };
+  const cc = mail && cancelContacts[mail]; if (cc && cc.wa) return { ...a, wa:cc.wa, tel:cc.tel || "+" + cc.wa };
+  if (mail && mailUsers[mail]) return { ...a, ...mailUsers[mail], empresa:a.empresa || mailUsers[mail].empresa };
+  if (mail && !(mail in mailUsers) && /@/.test(mail)) { mailUsersPend.add(mail); setTimeout(cargarMailUsers, 0); }
+  return a;
+}
+async function cargarMailUsers() {
+  if (mailUsersCorriendo || !mailUsersPend.size || !mcp) return;
+  mailUsersCorriendo = true;
+  const mails = [...mailUsersPend].slice(0, 200); mails.forEach(m => mailUsersPend.delete(m));
+  try {
+    const lista = mails.map(m => `'${m.replace(/'/g, "''")}'`).join(",");
+    const q = `SELECT lower(u.email) email, COALESCE(u.lada, a.lada) lada, COALESCE(NULLIF(u.phone,''), a.phone) phone FROM "user" u LEFT JOIN "user" a ON a.id = u."adminId" WHERE u.deleted_at IS NULL AND lower(u.email) IN (${lista})`;
+    const res = await mcp.callTool(SERVER, "execute_read_query", { query:q, max_rows:500 }, { cache:{ staleTime:30 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
+    let rows = res && res.payload; if (typeof rows === "string") { try { rows = JSON.parse(rows); } catch (_) {} } if (!Array.isArray(rows)) rows = [];
+    const n = { ...mailUsers }; mails.forEach(m => { n[m] = null; });
+    rows.forEach(x => { const wa = waNum(x.lada, x.phone); if (wa) n[x.email] = { wa, tel:fmtTel(x.lada, x.phone) }; });
+    mailUsers = n; render();
+  } catch (_) { mails.forEach(m => { mailUsers[m] = null; }); }
+  mailUsersCorriendo = false;
+}
 // (3.7) nombre de la vacante TAL CUAL la tiene el cliente en su panel (v.name), para las respuestas a contrataciones y reportes
 // que ya se mandaron con el título público: se busca entre las vacantes de su cuenta con ese título; si hay varias, gana la que tiene candidatos que dijeron “me contrataron”
 let panelVac = {}, panelVacCorriendo = false, panelVacPend = new Map();
@@ -4165,7 +4192,7 @@ function tareasHuerfanas(tasks) {
   return Object.entries(todoDocs).filter(([k, d]) => !d.done && !d.eliminada && !live.has(k) && TODO_PERSISTE.has(d.tipo) && !/^seg(8|10|15):/.test(k) && creadaDe(d) < laboralTipo(d.tipo, localToday())).map(([k, d]) => {
     const sn = d.snap || {};
     return { key:k, acc:d.acc || null, tipoVista:d.tipo === "seg10" ? "seg8" : d.tipo, grupo:(d.tipo === "cancel6" ? "Cancelaciones" : sn.grupo) || "Seguimiento", tipo:d.tipo, d, huerfana:true,
-      a:{ empresa:sn.empresa || "", email:sn.email || "", tel:sn.tel || "", wa:sn.wa || "" }, head:esc(sn.head || "Tarea pendiente"), lines:sn.line ? [esc(sn.line)] : [] };
+      a:conTelefono({ empresa:sn.empresa || "", email:sn.email || "", tel:sn.tel || "", wa:sn.wa || "" }, d.acc), head:esc(sn.head || "Tarea pendiente"), lines:sn.line ? [esc(sn.line)] : [] };
   });
 }
 // tareas de un rango de días (Ayer / Esta semana): todas las que le tocaban a alguien esos días, hechas o no.
@@ -4178,7 +4205,7 @@ function tareasRango(d0, d1) {
     if (lt) return { ...lt, d, diaR:dia };
     const sn = d.snap || {};
     return { key:k, acc:d.acc || null, tipoVista:d.tipo === "seg10" ? "seg8" : d.tipo, grupo:(d.tipo === "cancel6" ? "Cancelaciones" : sn.grupo) || (TODO_GRUPOS.find(g => g === sn.grupo)) || "Seguimiento", tipo:d.tipo, d, diaR:dia, huerfana:true,
-      a:{ empresa:sn.empresa || "", email:sn.email || "", tel:sn.tel || "", wa:sn.wa || "" }, head:esc(sn.head || "Tarea"), lines:sn.line ? [esc(sn.line)] : [] };
+      a:conTelefono({ empresa:sn.empresa || "", email:sn.email || "", tel:sn.tel || "", wa:sn.wa || "" }, d.acc), head:esc(sn.head || "Tarea"), lines:sn.line ? [esc(sn.line)] : [] };
   }).filter(Boolean);
 }
 // sábado a viernes de la semana en curso
