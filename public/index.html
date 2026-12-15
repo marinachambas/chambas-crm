@@ -3218,7 +3218,8 @@ FROM "user" u LEFT JOIN "user" adm ON adm.id = u."adminId" WHERE lower(u.email) 
     const res = await mcp.callTool(SERVER, TOOL, { query:q, max_rows:500 }, { cache:{ staleTime:30 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
     let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
     if (Array.isArray(p)) { const n = {}; p.forEach(x => { n[x.email] = { acc:x.acc, wa:waNum(x.lada, x.phone), tel:fmtTel(x.lada, x.phone), empresa:x.empresa || "" }; }); cancelContacts = n; render(); }
-  } catch (_) { cancelContactsKey = ""; }
+    else { cancelContactsKey = ""; setTimeout(loadCancelContacts, 60 * 1000); } // (3.7) si la consulta falla, se reintenta (antes se quedaba sin teléfonos)
+  } catch (_) { cancelContactsKey = ""; setTimeout(loadCancelContacts, 60 * 1000); }
 }
 // (3.6) solo vacantes activas ahora (status enable y suscripción sin vencer) y solo reportes desde que empezó su periodo activo actual (renovaciones seguidas cuentan como el mismo periodo)
 const QUEJAS_SQL = "WITH act AS (\n  SELECT v.id FROM vacancy v LEFT JOIN vacancy_payment vp ON vp.vacancy_id = v.id AND vp.deleted_at IS NULL\n  WHERE v.status = 'enable' AND v.deleted_at IS NULL AND COALESCE(v.is_external, false) = false AND v.job_type = 'traditional'\n  GROUP BY v.id HAVING MAX(vp.expires_at) IS NULL OR MAX(vp.expires_at) > NOW()\n),\npays AS (\n  SELECT vp.vacancy_id, COALESCE(vp.activated_at, vp.created_at) ini,\n    MAX(vp.expires_at) OVER (PARTITION BY vp.vacancy_id ORDER BY COALESCE(vp.activated_at, vp.created_at) ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prevfin\n  FROM vacancy_payment vp WHERE vp.deleted_at IS NULL AND vp.vacancy_id IN (SELECT id FROM act)\n),\nwin AS (\n  SELECT a.id vid, COALESCE(MAX(p.ini) FILTER (WHERE p.prevfin IS NULL OR p.ini > p.prevfin + interval '1 day'), v.created_at) desde\n  FROM act a JOIN vacancy v ON v.id = a.id LEFT JOIN pays p ON p.vacancy_id = a.id GROUP BY a.id, v.created_at\n),\nsig AS (\n  SELECT r.interview_id, 'no_reply' k, r.answered_at at FROM interview_reminder r\n   WHERE r.kind = 'contact_d1' AND r.answer_code = 'no_reply' AND r.answered_at > NOW() - interval '365 days'\n  UNION ALL\n  SELECT c.interview_id, a.question || ':' || a.code, c.answered_at FROM check_in_answer a JOIN check_in c ON c.id = a.check_in_id\n   WHERE c.answered_at > NOW() - interval '365 days' AND a.question = 't1_barrier_interview' AND a.code = 'reclutador'\n),\ns2 AS (\n  SELECT COALESCE(u.\"adminId\", u.id)::text acc, v.id::text vid, COALESCE(vs.title, v.name, '') vac, sig.k, sig.at, sig.interview_id::text iid\n  FROM sig JOIN interview i ON i.id = sig.interview_id JOIN win ON win.vid = i.\"vacancyId\" JOIN vacancy v ON v.id = i.\"vacancyId\" JOIN \"user\" u ON u.id = v.\"userId\"\n  LEFT JOIN vacancy_structured vs ON vs.vacancy_id::text = v.id::text\n  WHERE i.deleted_at IS NULL AND sig.at >= win.desde\n)\nSELECT acc, json_agg(json_build_object('vid', vid, 'vac', vac, 'k', k, 'iid', iid, 'd', to_char(at AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD')))::text items\nFROM s2 GROUP BY acc";
@@ -3758,16 +3759,28 @@ function todoTasks() {
     const emp = r.empresa || x.nombre || "+" + ph;
     // candidatos que venían en el mensaje ("Su nombre es X y su teléfono es …")
     const cands = [...new Set([...String(x.content || "").matchAll(/Su nombre es\s+(.+?)\s+y su tel[eé]fono/gi)].map(m => m[1].trim()))];
+    // (3.7) tarjeta compacta: candidato, cuándo dijo que lo contrataron, vacante exacta en su panel, cuándo contestó el reclutador,
+    // correo de la cuenta y reclutador asignado; la conversación completa queda plegada
+    const telsC = [...String(x.content || "").matchAll(/Su nombre es\s+(.+?)\s+y su tel[eé]fono es\s+([+\d ]{8,20})/gi)].map(m => ({ nom:m[1].trim(), tel:String(m[2]).replace(/\D/g, "").slice(-10) }));
+    const datosC = telsC.map(c => ({ ...c, d:contrFechaDe(c.tel, r.acc) }));
+    const resp1 = (x.resps || [{ txt:x.reply, at:x.replyAt }]).find(m => clasif(m.txt) !== "contr_otro") || (x.resps || [])[0] || { txt:x.reply, at:x.replyAt };
+    const d0c = datosC.find(c => c.d) ? datosC.find(c => c.d).d : null;
+    const cuentaMail = (d0c && d0c.cuenta_mail) || r.email || "";
+    const nomC = o => o === "Berny" ? "Bernardo" : o;
+    const accion = tipo === "contr_si" ? "Marcar como contratado" : tipo === "contr_no" ? "Marcar como no contratado" : tipo === "contr_area" ? "Averiguar con quién confirmar la contratación" : "Revisar la respuesta a la confirmación de contratación";
     tasks.push({ key, conv:x.conv, acc:r.acc || ("tel:" + ph), fixedOwner:x.owner, grupo:"Contrataciones", tipo, peso:-(Date.now() - new Date(x.replyAt)) / 36e5,
       asig:asignacionTicket(x.replyAt) > hoy ? hoy : asignacionTicket(x.replyAt),
-      a:{ empresa:emp, email:r.email || "", tel:r.tel || "+" + ph, wa:ph },
-      head:tipo === "contr_si" ? `Marcar como contratado${cands.length ? ` a <b>${esc(cands.join(", "))}</b>` : ""} en la cuenta de <b>${esc(emp)}</b>`
-        : tipo === "contr_no" ? `Marcar como no contratado${cands.length ? ` a <b>${esc(cands.join(", "))}</b>` : ""} en la cuenta de <b>${esc(emp)}</b>`
-        : tipo === "contr_area" ? `Averiguar con quién confirmar la contratación${cands.length ? ` de <b>${esc(cands.join(", "))}</b>` : ""} · <b>${esc(emp)}</b>`
-        : `Revisar la respuesta de <b>${esc(emp)}</b> a la confirmación de contratación`,
-      lines:[...lineaPanel(r.acc, x.content), ...(ambas ? [`<span class="zero">⚠️ Picó “Sí fue contratado” y también “No fue contratado”: confírmalo con el cliente antes de marcarlo</span>`] : []), ...(tipo === "contr_si" || tipo === "contr_no" ? [`🔑 Entrar a la cuenta con: <b>${esc(r.email || "(no encontré el correo de esta cuenta)")}</b>${r.email ? ` <button class="linkbtn small" data-copymail="${esc(r.email)}">Copiar</button>` : ""}`] : []),
-        `<b>Respondió</b> ${(x.resps || []).length > 1 ? x.resps.map(m => `“${esc(String(m.txt || "").slice(0, 120))}” (${esc(fechaHora(m.at))})`).join(" · ") : `el ${esc(fechaHora(x.replyAt))}: “${esc(String(x.reply || "(mensaje sin texto)").slice(0, 300))}”`}`,
-        `<span class="muted">Le mandamos el ${esc(fechaHora(x.sentAt))} (${esc(x.template)}${(x.envs || []).length > 1 ? `, ${x.envs.length} mensajes` : ""}): “${esc(String(x.content || "").slice(0, 300))}${String(x.content || "").length > 300 ? "…" : ""}”</span>`] });
+      a:{ empresa:emp, email:cuentaMail, tel:r.tel || "+" + ph, wa:ph },
+      head:`${accion} · <b>${esc(emp)}</b>`,
+      lines:[
+        ...(ambas ? [`<span class="zero">⚠️ Picó “Sí fue contratado” y también “No fue contratado”: confírmalo con el cliente antes de marcarlo</span>`] : []),
+        ...(datosC.length ? datosC : cands.map(n => ({ nom:n, tel:"", d:null }))).map(c => `👤 Candidato: <b>${esc(c.nom)}</b>${c.d && c.d.marco ? ` · dijo que lo contrataron el <b>${esc(fechaHora(isoDeMx(c.d.marco)))}</b>` : c.tel && contrFechasState !== "ok" ? ' · <span class="muted">buscando fecha…</span>' : ""}`
+          + (c.d && c.d.panel ? `<br>📋 Vacante en su panel: <b>${esc(c.d.panel)}</b>` : "")),
+        ...(datosC.some(c => c.d && c.d.panel) ? [] : lineaPanel(r.acc, x.content)),
+        `💬 El reclutador contestó <b>“${esc(String(resp1.txt || "").slice(0, 80))}”</b> el ${esc(fechaHora(resp1.at || x.replyAt))}`,
+        `🔑 Correo de la cuenta: ${cuentaMail ? `<b>${esc(cuentaMail)}</b> <button class="linkbtn small" data-copymail="${esc(cuentaMail)}">Copiar</button>` : '<span class="muted">no lo encontré</span>'}`,
+        ...(d0c && d0c.reclutador ? [`🧑‍💼 Reclutador asignado: <b>${esc(d0c.reclutador)}</b>${d0c.reclutador_mail && d0c.reclutador_mail !== cuentaMail ? ` <span class="muted">(${esc(d0c.reclutador_mail)})</span>` : ""}`] : []),
+        `<details><summary class="small muted">Ver conversación</summary><div class="small muted" style="margin-top:4px">${(x.resps || [{ txt:x.reply, at:x.replyAt }]).map(m => `“${esc(String(m.txt || "").slice(0, 200))}” (${esc(fechaHora(m.at))})`).join("<br>")}<br><br>Le mandamos el ${esc(fechaHora(x.sentAt))} (${esc(x.template)}): “${esc(String(x.content || "").slice(0, 400))}”</div></details>`] });
   });
   // 17) Reportes de candidatos: el cliente contestó (respuesta abierta) → revisar y actualizar la vacante
   segResp.filter(x => x.tipo === "rep").forEach(x => {
@@ -3837,7 +3850,8 @@ function todoTasks() {
     tasks.push({ key:diaria ? `man:${id}:${hoy}` : `man:${id}`, acc:(rv && rv.acc) || null, grupo, tipo:m.tipoT || "otra", manual:true, fixedOwner:m.owner, asig:diaria ? hoy : laboral(m.fecha || hoy), a, peso:1e15,
       head:`⚠️ ${esc(texto)}${em ? ` · <b>${esc(a.empresa)}</b>` : ""}`, lines });
   });
-  return tasks.filter(t => !t.soloCsv && !(todoDocs[t.key] && todoDocs[t.key].eliminada));
+  // (3.7) si una tarea no trae teléfono (p. ej. cancelaciones donde el pago no venía con teléfono), se completa con la cuenta o el correo
+  return tasks.filter(t => !t.soloCsv && !(todoDocs[t.key] && todoDocs[t.key].eliminada)).map(t => t.a && !t.a.wa ? { ...t, a:conTelefono(t.a, t.acc) } : t);
 }
 const TODO_TIPOS = {
   seg8r:{ titulo:"Respondieron al seguimiento de 8 días", instr:"Clientes que contestaron el template de seguimiento de 8 días que se les mandó desde Kapso. Abre la conversación, contéstales y marca como hecha." },
@@ -3874,6 +3888,32 @@ let todoAssigning = false;
 // o, al final, directo de la tabla de usuarios (correo para entrar a la cuenta)
 // candidatos del envío único del 8 dic que dijeron “me contrataron” antes del 1 de diciembre (teléfono del cliente | nombre del candidato)
 const CONTR_ANTES_DIC = new Set(["523331412281|azul", "523331412281|daniela jaimes moreno", "524121158826|libia elisa ramirez argüelles", "524494653646|alex", "524494653646|jose", "524494653646|marco herrera pineda", "525510066001|arturo", "525510066001|axel david anta vejar", "525510468646|brandon baruch martinez alfaro", "525510805658|cecilia carranza escobar", "525510805658|marcos sánchez", "525510805658|olmos", "525511990198|bren?", "525514439315|malu", "525514439315|medeja", "525517026113|fanny contreras flores", "525518569780|rigo", "525519716176|georgina", "525521722581|elizabeth barrera garcia", "525522968799|dilan manuel flores aguila", "525523370498|tannia nalleli lopez benuville", "525523598120|issac", "525523598120|maria", "525523598120|victor antonio hernandez gonzalez", "525528551534|ivan", "525530585837|caty", "525532001910|adriana de jesus quijano vazquez", "525532001910|daniel pérez garcía", "525532001910|miguel angel marquez acosta", "525532001910|yhari anel escalante galicia", "525536494569|brandon", "525536543123|lau", "525536556840|sarai", "525538899610|vanya daniela martinez ponce", "525539508521|ander", "525539508521|hector ramirez ruiz", "525539508521|uriel", "525543777615|luis gerardo barrera figueroa", "525543777615|natalia paola hernandez zepeda", "525543777615|noe abimael rios romero", "525549306117|armando isaac argaez olais", "525550608707|antonio ortiz bautista", "525550718330|roberto ramirez vega", "525551062154|hannah cabrera oceransky", "525553375693|jesus salvador gomez moran", "525555064099|maria del carmen garcia haro", "525555225752|hector", "525555225752|oscar hernandez galvez", "525559630580|yos", "525561234669|sergio", "525563531761|ivan de jesus farfan garcia", "525565594819|enrique", "525569140693|nestor yaffar garcia lopez", "525569140693|richard", "525579188897|jose antonio huerta fuentes", "525580206259|roberto ramirez vega", "525580508107|mariana lopez rojas", "525580791351|carlos axel guapo anaya", "525580791351|karla ximena ornelas zavala", "525580791351|kevin solache malagón", "525580791351|miguel angel marquez acosta", "525580791351|yanna", "525585535775|helen", "525610285359|juan jose gutierrez dimas", "525610729196|alan flores enriquez", "525610729196|alicia", "525610729196|angy", "525610729196|cecilia", "525610729196|gloria maria hernandez aguilar", "525610729196|logan", "525610729196|miriam maya lopez", "525610729196|moises", "525610729196|viridiana", "525610735829|abril", "525614467120|araceli mendoza hernandez", "525624126135|eduardo lopez acuña", "525630489922|rogelio camacho ojeda", "525636073910|ludwig torres jauregui", "525641031776|jonathan uriel hernandez luevano", "525641031776|monserrat barcenas zamora", "525651028239|emilio daniel maldonado reyes", "525651028239|jaime xicotencatl garcia", "525651028239|jose luis hernandez baltazar", "525651028239|matias", "525651028239|silio rodolfo lópez meléndez", "525656260826|zue zacnite teran garcia", "525656667973|ghatho", "527223560645|daniela lorena de ramona garcía", "527223560645|enrique naoky vargas moran", "527223560645|issac tirado lavin", "527223560645|lulú", "527223560645|nadia angeles nolasco", "527223560645|naomi", "527223560645|victor osvaldo aguilar marban", "527341429646|jose luis rodriguez hernandez", "527341429646|mauricio hernandez franco", "527451572145|ricardo resendiz ramos", "528110699863|luzmaria", "528112785239|gerardo daniel mata gonzalez"]);
+// (3.7) fechas de contratación por candidato (el servidor solo manda un hash del teléfono del candidato, no el teléfono)
+let contrFechas = null, contrFechasState = "idle", hashTel = {};
+async function cargarContrFechas() {
+  if (!mcp || contrFechasState === "loading" || contrFechasState === "ok") return;
+  contrFechasState = "loading";
+  try {
+    const res = await mcp.callTool(SERVER, "contratados_fechas", {}, { cache:{ staleTime:10 * 60 * 1000, gcTime:24 * 3600 * 1000 } });
+    let rows = res && res.payload; if (typeof rows === "string") { try { rows = JSON.parse(rows); } catch (_) {} } if (!Array.isArray(rows)) throw 0;
+    const m = {}; rows.forEach(x => { (m[x.h] ||= []).push(x); }); contrFechas = m; contrFechasState = "ok";
+  } catch (_) { contrFechasState = "error"; }
+  render();
+}
+async function hashDe(tel) {
+  if (hashTel[tel] !== undefined) return;
+  hashTel[tel] = null;
+  try { const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(tel)); hashTel[tel] = [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join(""); render(); } catch (_) {}
+}
+function contrFechaDe(tel, acc) {
+  if (!tel) return null;
+  if (contrFechasState === "idle") setTimeout(cargarContrFechas, 0);
+  if (hashTel[tel] === undefined) { setTimeout(() => hashDe(tel), 0); return null; }
+  const h = hashTel[tel]; if (!h || !contrFechas) return null;
+  const xs = contrFechas[h] || []; if (!xs.length) return null;
+  const mismos = acc ? xs.filter(x => x.acc === acc) : [];
+  return (mismos.length ? mismos : xs).slice().sort((a, b) => String(b.marco).localeCompare(String(a.marco)))[0];
+}
 let telUsers = {}, telUsersPend = new Set(), telUsersCorriendo = false;
 // (3.7) tareas que se guardaron sin teléfono (p. ej. cancelaciones de días anteriores): se completa el WhatsApp con la cuenta o con el correo
 let mailUsers = {}, mailUsersPend = new Set(), mailUsersCorriendo = false;
