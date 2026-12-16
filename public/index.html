@@ -519,7 +519,7 @@ const SQL = `WITH act AS (
   HAVING MAX(vp.expires_at) IS NULL OR MAX(vp.expires_at) > NOW()
 ),
 lastpay AS (
-  SELECT DISTINCT ON (vp.vacancy_id) vp.vacancy_id, vp.plan_type
+  SELECT DISTINCT ON (vp.vacancy_id) vp.vacancy_id, vp.plan_type, vp.activated_at
   FROM vacancy_payment vp WHERE vp.deleted_at IS NULL AND vp.vacancy_id IN (SELECT id FROM act)
   ORDER BY vp.vacancy_id, vp.expires_at DESC NULLS LAST
 ),
@@ -543,6 +543,7 @@ SELECT v.id, COALESCE(u."adminId", u.id)::text acc, c.name empresa, COALESCE(vs.
   to_char((act.compra0 AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date,'YYYY-MM-DD') compra,
   lp.plan_type, sca.status sub_status, sca.cancel_at_period_end sub_cancel,
   to_char((act.exp AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date,'YYYY-MM-DD') vence,
+  to_char((lp.activated_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date,'YYYY-MM-DD') ini_periodo,
   CEIL(EXTRACT(EPOCH FROM (act.exp - (NOW() AT TIME ZONE 'UTC')))/86400)::int dias,
   to_char((v.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date,'YYYY-MM-DD') creada,
   v.job_type,
@@ -3644,7 +3645,10 @@ function todoTasks() {
     if (noContactar[r.acc] || /@chambas\.ai$/i.test(r.email || "")) return;
     // día de la vacante por FECHA de calendario (hora de México), no por horas restantes: una vacante cumple 8 días en un solo día (00:00–23:59),
     // así que la lista de hoy es la misma sin importar a qué hora se arme. Inicio del periodo = vence − 30 días.
-    const dia = r.vence ? 30 - Math.round((new Date(r.vence + "T12:00:00") - new Date(hoy + "T12:00:00")) / 864e5) : 30 - r.dias;
+    // (3.7) se cuenta desde el día en que se activó el periodo actual (no “vence − 30”): hay periodos de 31 días (p. ej. 1 dic → 1 ene)
+    // y con la cuenta vieja esas vacantes se saltaban el día 15 (pasó con Grupo Puntarena y Bichos San Matthew’s el 16 dic)
+    const dia = r.iniPeriodo && r.iniPeriodo <= hoy ? Math.round((new Date(hoy + "T12:00:00") - new Date(r.iniPeriodo + "T12:00:00")) / 864e5)
+      : r.vence ? 30 - Math.round((new Date(r.vence + "T12:00:00") - new Date(hoy + "T12:00:00")) / 864e5) : 30 - r.dias;
     const a = { empresa:r.empresa, email:r.email, tel:r.tel, wa:r.wa };
     if (dia >= 8 && dia <= 10 + extraFinde) tasks.push({ key:`seg8:${r.id}:${r.vence}`, acc:r.acc, grupo:"Seguimiento", tipo:"seg8", a, peso:dia, vac:r, soloCsv:true, segDia:dia,
       head:`Seguimiento a <b>${esc(r.empresa)}</b> · ${esc(r.vacante)}`,
@@ -5081,7 +5085,7 @@ function renderTodo(mode = "hoy") {
         ? `<span class="tag green" style="margin-left:8px">✓ Template enviado · ${envDocs.length} ${envDocs.length === 1 ? "tarea" : "tareas"}${ultEnv ? ` · ${esc(String(ultEnv.doneAt).slice(11, 16))}` : ""}</span> <button class="linkbtn small" data-segenvundo="${esc(todoSub)}">Deshacer</button>`
         : `<button class="btn-primary" style="margin-left:8px" data-segenv="${esc(todoSub)}" ${db ? "" : "disabled"}>✓ Ya envié el template${TODO_FILTRO_PERSONAS.includes(todoFilter) ? "" : " (todos)"} · ${pendEnv.length} ${pendEnv.length === 1 ? "tarea" : "tareas"}</button>`;
       const tpl = todoSub === "seg15" ? "seguimiento_15dias_" : "seguimiento_8dias_";
-      const quien = { Aitana:"aitana", Berny:"bernardo" }[todoFilter];
+      const quien = { Aitana:"aitana", Berny:"bernardo", Ilan:"ilan" }[todoFilter];
       return `<div style="margin-top:10px"><button class="end-btn" data-segcsv="${esc(todoSub)}" ${n ? "" : "disabled"}>⬇ Descargar CSV de WhatsApp · ${esc(lbl)} (${todoSub === "seg15" ? `${n} ${n === 1 ? "vacante" : "vacantes"}` : `${n} ${n === 1 ? "número" : "números"}`})</button>${btnEnv}
         <span class="small muted" style="margin-left:8px">armado ${esc(fechaHora(isoDeMx(segSnap.at)))} · vacantes que cumplen ${todoSub === "seg15" ? "15" : "8"} días hoy · template: <b>${tpl}${quien || "{persona}"}</b>${quien ? "" : " (elige a una persona para bajar solo sus números)"}</span>
         ${todoSub === "seg15" ? `<div class="small muted" style="margin-top:6px">Columnas: phone_number, vacante, postulados, filtros, asistencias</div>` : ""}${segListaClientes(pendEnv, todoSub)}</div>`;
@@ -6441,7 +6445,7 @@ function normalize(r) {
     id:r.id, acc:r.acc || "", vacante:(r.vacante || "Sin título").trim(), nombrePanel:String(r.nombre_panel || r.vacante || "").trim(), empresa:(r.empresa || "Sin empresa").trim(), email:r.email || "",
     puesto:r.puesto || "", sueldo, estado:estadoFrom(r.dir), post, real:post - desc,
     plan:PLAN[r.plan_type] || r.plan_type || "Sin pago registrado", sub:subFrom(r.sub_status, r.sub_cancel),
-    vence:r.vence ? String(r.vence).slice(0, 10) : "", dias:r.dias == null ? null : num(r.dias),
+    vence:r.vence ? String(r.vence).slice(0, 10) : "", iniPeriodo:r.ini_periodo ? String(r.ini_periodo).slice(0, 10) : "", dias:r.dias == null ? null : num(r.dias),
     payIds:String(r.pay_ids || "").split(",").filter(Boolean), jobType:r.job_type || "", post30:num(r.post30), sinPost:r.sin_post == null ? null : num(r.sin_post), asist:num(r.asist), contr:num(r.contr), compra:r.compra ? String(r.compra).slice(0, 10) : "", creada:r.creada ? String(r.creada).slice(0, 10) : "", auto:r.plan_type === "basic_vacancy",
     sueldoSort:m != null && m !== "" ? num(m) : null, tel:fmtTel(r.lada, r.phone), wa:waNum(r.lada, r.phone),
   };
