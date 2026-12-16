@@ -3702,7 +3702,7 @@ function todoTasks() {
     const du = tkOwner(ph);
     if (du.acc && noContactar[du.acc]) return;
     let owner = duenoSoporte(du.owner, { pide_at:x.at }, ph, x.conv);
-    if (!owner) { const k = du.acc || ("tel:" + ph); owner = pickCuenta(); accOwner = { ...accOwner, [k]:{ owner, at:hoyMx(), origen:"ticket" } }; if (db) db.collection("todo_owner").doc(k).set(accOwner[k]).catch(() => {}); }
+    if (!owner) { const k = du.acc || ("tel:" + ph); owner = pickCuenta(); accOwner = { ...accOwner, [k]:{ owner, at:hoyMx(), origen:"ticket" } }; if (db) guardarDuenoSiLibre(k, accOwner[k]).catch(() => {}); }
     const base = x.conv ? `tk:${x.conv}` : `tks:${x.ticket}`;
     const r = raw.find(v => normPh(v.wa) === ph);
     tasks.push({ key:keyReabre(base, x), conv:x.conv || "", asig, acc:du.acc || ("tel:" + ph), fixedOwner:owner, grupo:"Soporte", tipo:"ticket", peso:(Date.now() - new Date(x.at)) / 36e5, slack:true, motivoTxt:"pidió asistencia humana", slkEmpresa:x.empresa || "",
@@ -4008,6 +4008,14 @@ async function cargarTelUsers() {
   } catch (_) { phs.forEach(p => { telUsers[p] = null; }); }
   telUsersCorriendo = false;
 }
+// (3.7) las asignaciones automáticas NUNCA pisan un dueño que ya existe en la base (el 16 dic una pestaña sin los dueños cargados
+// reescribió ~300 cuentas): solo se guardan si la cuenta no tiene dueño todavía (claim atómico) y solo si ya se leyeron los dueños
+async function guardarDuenoSiLibre(k, doc) {
+  if (!db || !accOwnerListo) return false;
+  const ref = db.collection("todo_owner").doc(k);
+  if (typeof ref.claim === "function") return await ref.claim(doc);
+  const cur = await ref.get(); if (cur && cur.exists) return false; await ref.set(doc); return true;
+}
 let accOwner = {}, accOwnerListo = false, asignandoSinDueno = false, asigSinDuenoUlt = 0;
 // (3.7) ninguna cuenta activa se queda “Sin asignar”: en cuanto aparece una vacante activa (o un plan activo) de una cuenta sin ejecutivo,
 // se le asigna a quien tenga menos cuentas activas (antes se esperaba a que le saliera su primera tarea)
@@ -4117,7 +4125,7 @@ async function cerrarTicketsResueltos() {
 }
 async function todoAssign(tasks) {
   moverTicketsDeRodrigo(); reestructuraRodrigo(); cerrarTicketsResueltos();
-  if (!db || todoAssigning) return;
+  if (!db || todoAssigning || !accOwnerListo) return; // (3.7) sin los dueños de cuentas ya leídos no se asigna nada
   const needAcc = tasks.filter(t => t.acc && !t.fixedOwner && !ejecDeCuenta(t.acc));
   const needDoc = tasks.filter(t => !todoDocs[t.key]);
   if (!needAcc.length && !needDoc.length) return;
@@ -4139,7 +4147,7 @@ async function todoAssign(tasks) {
     const n = tasks.filter(tt => tt.acc === t.acc && !tt.fixedOwner && !(todoDocs[tt.key] && todoDocs[tt.key].done)).length;
     load[owner] = (load[owner] || 0) + n;
     accOwner = { ...accOwner, [t.acc]:{ owner, at:hoyMx() } };
-    try { await db.collection("todo_owner").doc(t.acc).set(accOwner[t.acc]); } catch (_) {}
+    try { await guardarDuenoSiLibre(t.acc, accOwner[t.acc]); } catch (_) {}
   }
   // 2) crear el registro de cada tarea nueva con el ejecutivo de su cuenta
   for (const t of needDoc) {
@@ -4697,7 +4705,7 @@ function roAsignarSinNadie(casos) {
   if (!db) return;
   casos.filter(c => c.sinNadie && c.acc && !roAsignados[c.acc] && !(accOwner[c.acc] && ejecValido(accOwner[c.acc].owner))).forEach(c => {
     const o = pickCuenta(); roAsignados[c.acc] = 1; accOwner = { ...accOwner, [c.acc]:{ owner:o, at:hoyMx(), por:"sin asignar → " + o + " ($2,500, menos cuentas activas)" } };
-    db.collection("todo_owner").doc(c.acc).set(accOwner[c.acc]).catch(() => {});
+    guardarDuenoSiLibre(c.acc, accOwner[c.acc]).catch(() => {});
   });
 }
 async function roGuardar2500(key, cambio) {
@@ -5186,7 +5194,7 @@ async function assignTicketOwners(rows) {
     if (hechos.has(k) || ejecDeCuenta(k)) continue; hechos.add(k);
     const owner = pickCuenta();
     accOwner = { ...accOwner, [k]:{ owner, at:hoyMx(), origen:"ticket" } };
-    try { await db.collection("todo_owner").doc(k).set(accOwner[k]); } catch (_) {}
+    try { await guardarDuenoSiLibre(k, accOwner[k]); } catch (_) {}
   }
   tkAssigning = false;
   render();
@@ -6747,7 +6755,7 @@ async function initDb() {
   db.collection("seg_kapso").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); segK = n; render(); }, () => {});
   db.collection("tickets").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); tkCls = { ...n, ...Object.fromEntries(Object.entries(tkCls).filter(([k, v]) => !n[k] || (n[k].at || 0) < (v.at || 0))) }; render(); }, () => {});
   db.collection("pauta_req").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); pautaReq = n; render(); setTimeout(alertasPorPautar, 1500); }, () => {});
-  db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; accOwnerListo = true; render(); }, () => {});
+  db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; accOwnerListo = Object.keys(n).length > 0; render(); }, () => {}); // (3.7) una lectura vacía no cuenta como lista
   db.collection("renov_fecha").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); renovFechas = n; render(); }, () => {});
   db.collection("ro_2500").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); ro2500 = n; render(); }, () => {});
   db.collection("resp_feel").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); feel = n; render(); }, () => {});
