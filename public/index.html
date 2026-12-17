@@ -728,6 +728,8 @@ SELECT p.vid::text id, c.name empresa, COALESCE(vs.title, v.name) vacante, jp.na
   to_char((v.updated_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City'),'YYYY-MM-DD') cambio,
   (SELECT to_char((MAX(vp.expires_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City'),'YYYY-MM-DD') FROM vacancy_payment vp WHERE vp.vacancy_id = v.id AND vp.deleted_at IS NULL) exp,
   (SELECT vp.status FROM vacancy_payment vp WHERE vp.vacancy_id = v.id AND vp.deleted_at IS NULL ORDER BY vp.expires_at DESC NULLS LAST LIMIT 1) pago,
+  (SELECT to_char(MAX(vv.created_at AT TIME ZONE 'America/Mexico_City'),'YYYY-MM-DD HH24:MI') FROM vacancy_versions vv WHERE vv.vacancy_id = v.id AND vv.actor_type IN ('recruiter','ops') AND vv.change_reason IN ('structured_edit','manual_edit') AND vv.created_at > v.created_at + interval '1 hour' AND (vv.created_at AT TIME ZONE 'America/Mexico_City')::date >= p.d) modif,
+  (SELECT COUNT(*) FROM vacancy_versions vv WHERE vv.vacancy_id = v.id AND vv.actor_type IN ('recruiter','ops') AND vv.change_reason IN ('structured_edit','manual_edit') AND vv.created_at > v.created_at + interval '1 hour' AND (vv.created_at AT TIME ZONE 'America/Mexico_City')::date >= p.d) n_modif,
   COUNT(i.id) post,
   COUNT(i.id) FILTER (WHERE i.comment='Candidato no cumple con los requisitos de la pre-entrevista' OR (i.status='canceled' AND i.canceled_by='recruiter')) descs,
   COUNT(i.id) FILTER (WHERE i.attend IS TRUE OR i.attended_by_candidate IS TRUE) asist,
@@ -745,7 +747,7 @@ GROUP BY p.vid, p.d, c.name, vs.title, v.name, jp.name, v.status, v.deleted_at, 
     if (!Array.isArray(p)) throw { code:"tool_error" };
     if (key !== pautaStatsKey) return;
     const next = {};
-    p.forEach(r => { next[r.id] = { post:num(r.post), real:num(r.post) - num(r.descs), asist:num(r.asist), contr:num(r.contr), antes:num(r.antes), empresa:(r.empresa || "").trim(), vacante:(r.vacante || "").trim(), puesto:r.puesto || "", active:r.status === "enable", status:r.status || "", acc:r.acc || "", email:r.email || "", borrada:r.borrada || "", cambio:r.cambio || "", exp:r.exp || "", pago:r.pago || "" }; });
+    p.forEach(r => { next[r.id] = { post:num(r.post), real:num(r.post) - num(r.descs), asist:num(r.asist), contr:num(r.contr), antes:num(r.antes), empresa:(r.empresa || "").trim(), vacante:(r.vacante || "").trim(), puesto:r.puesto || "", active:r.status === "enable", status:r.status || "", acc:r.acc || "", email:r.email || "", borrada:r.borrada || "", cambio:r.cambio || "", exp:r.exp || "", pago:r.pago || "", modif:r.modif || "", nModif:num(r.n_modif) }; });
     pautaStats = next; pautaStatsState = "ok";
   } catch (e) { if (key === pautaStatsKey) pautaStatsState = "error"; }
   render();
@@ -754,13 +756,13 @@ GROUP BY p.vid, p.d, c.name, vs.title, v.name, jp.name, v.status, v.deleted_at, 
 // Modificadas = el cliente la cerró o cambió DESPUÉS de la fecha de pauta y su espacio de publicación sigue vigente
 // Inactivas = el resto de las que ya no están activas (venció su espacio, la borraron, o ya estaba cerrada desde antes de pautarla)
 let pautaVista = "activas";
+// (3.8) Activas = vacante prendida y sin cambios desde la pauta · Modificadas = vacante prendida que el cliente editó el día de la pauta o después
+// (historial de versiones de la vacante: ediciones del reclutador u ops, no las automáticas) · Apagadas = la vacante ya no está prendida
 function estadoPauta(x, today) {
-  if (x.active) return "activas";
   const s = x.s || {};
-  // modificada = su espacio de publicación sigue ACTIVO (pago activo, no cancelado, sin vencer) pero la vacante ya no, y el cambio fue después de pautarla
-  // si canceló la suscripción (pago “cancelled”), aunque le queden días, es inactiva
-  if (!s.borrada && s.status && s.status !== "enable" && (s.pago === "active" || s.pago === "paid") && s.exp && s.exp >= today && s.cambio && x.fecha && s.cambio >= x.fecha) return "modificadas";
-  return "inactivas";
+  if (!x.active) return "inactivas";
+  if (s.modif) return "modificadas";
+  return "activas";
 }
 function motivoInactiva(x, today) {
   const s = x.s || {};
@@ -768,7 +770,7 @@ function motivoInactiva(x, today) {
   if (s.pago === "expired" && s.exp && s.exp >= today) return `Su pago falló o expiró${s.cambio ? ` · vacante cerrada el ${fmtShort(s.cambio)}` : ""}`;
   if (s.pago === "cancelled" || s.pago === "canceled") return `Canceló su suscripción${s.cambio ? ` (vacante cerrada el ${fmtShort(s.cambio)})` : ""}${s.exp && s.exp >= today ? ` · le quedan días hasta el ${fmtShort(s.exp)}` : ""}`;
   if (s.exp && s.exp < today) return `Su espacio venció el ${fmtShort(s.exp)}`;
-  if (s.status && s.status !== "enable") return `${x.vista === "modificadas" ? "Modificada" : "Cerrada"}${s.cambio ? ` el ${fmtShort(s.cambio)}` : ""}${x.vista !== "modificadas" && s.cambio && x.fecha && s.cambio < x.fecha ? " (antes de pautarla)" : ""} · su espacio sigue vigente${s.exp ? ` hasta el ${fmtShort(s.exp)}` : ""}`;
+  if (s.status && s.status !== "enable") return `Apagada${s.cambio ? ` el ${fmtShort(s.cambio)}` : ""}${s.cambio && x.fecha && s.cambio < x.fecha ? " (antes de pautarla)" : ""} · su espacio sigue vigente${s.exp ? ` hasta el ${fmtShort(s.exp)}` : ""}`;
   return "Ya no está activa";
 }
 function renderPautaTab() {
@@ -783,10 +785,10 @@ function renderPautaTab() {
   }).filter(x => !q || `${x.vacante} ${x.empresa} ${x.campana}`.toLowerCase().includes(q));
   list.forEach(x => { x.vista = estadoPauta(x, today); });
   const cuentaV = k => list.filter(x => x.vista === k).length;
-  const vistaTabs = `<div class="seg2" style="margin:4px 0 12px;display:inline-flex">${[["activas", "Activas", cuentaV("activas")], ["modificadas", "Modificadas", cuentaV("modificadas")], ["inactivas", "Inactivas", cuentaV("inactivas")]].map(([k, l, n]) => `<button aria-pressed="${pautaVista === k}" data-pvista="${k}">${l} <span class="muted">${n}</span></button>`).join("")}</div>`;
-  list = list.filter(x => x.vista === pautaVista).filter(x => pautaVista !== "activas" || (() => { const f = FILTERS.find(z => z.id === filterId); return !f || f.id === "all" || (x.r ? f.test(x.r) : false); })());
-  if (!list.length && pautaVista === "modificadas") return vistaTabs + `<div class="state"><b>No hay vacantes pautadas modificadas</b>Aquí aparecen las vacantes que el cliente cerró o cambió después de la fecha de pauta y cuyo espacio de publicación sigue vigente.</div>`;
-  if (!list.length && pautaVista === "inactivas") return vistaTabs + `<div class="state"><b>No hay vacantes pautadas inactivas</b>Aquí aparecen las vacantes pautadas cuyo espacio venció, que se borraron o que ya estaban cerradas antes de pautarlas.</div>`;
+  const vistaTabs = `<div class="seg2" style="margin:4px 0 12px;display:inline-flex">${[["activas", "Activas", cuentaV("activas")], ["modificadas", "Modificadas", cuentaV("modificadas")], ["inactivas", "Apagadas", cuentaV("inactivas")]].map(([k, l, n]) => `<button aria-pressed="${pautaVista === k}" data-pvista="${k}">${l} <span class="muted">${n}</span></button>`).join("")}</div>`;
+  list = list.filter(x => x.vista === pautaVista).filter(x => pautaVista === "inactivas" || (() => { const f = FILTERS.find(z => z.id === filterId); return !f || f.id === "all" || (x.r ? f.test(x.r) : false); })());
+  if (!list.length && pautaVista === "modificadas") return vistaTabs + `<div class="state"><b>No hay vacantes pautadas modificadas</b>Aquí aparecen las vacantes que siguen prendidas pero que el cliente editó el día de la pauta o después.</div>`;
+  if (!list.length && pautaVista === "inactivas") return vistaTabs + `<div class="state"><b>No hay vacantes pautadas apagadas</b>Aquí aparecen las vacantes pautadas que ya no están prendidas (cerradas, vencidas, canceladas o borradas).</div>`;
   if (!list.length) { const fl = q || filterId !== "all"; return vistaTabs + `<div class="state"><b>${fl ? "Ninguna vacante pautada cumple este filtro" : "Aún no hay vacantes pautadas"}</b>${fl ? "" : "Marca la fecha de pauta desde la pestaña Seguimiento y aparecerán aquí."}</div>`; }
   const val = (x, k) => k === "fecha" ? x.fecha : k === "dias" ? x.dias : k === "campana" ? x.campana : k === "vacante" ? x.vacante : (x.s ? x.s[k] : null);
   const dir = pautaSort.dir === "asc" ? 1 : -1;
@@ -796,7 +798,7 @@ function renderPautaTab() {
   const loadingCell = pautaStatsState === "loading" ? "…" : "—";
   const numCell = (x, k, cls = "") => !x.fecha ? '<span class="muted">—</span>' : x.s ? `<span class="${cls}">+${x.s[k]}</span>` : `<span class="muted">${loadingCell}</span>`;
   const body = list.map(x => `<tr ${x.active ? `data-open="${x.id}"` : ""}>
-    <td><div class="vcell"><span class="emo">${emo(x.puesto)}</span><div><div class="v-name">${esc(x.vacante)}</div><div class="v-co">${esc(x.empresa)}</div>${(() => { const acc = (x.r && x.r.acc) || (x.s && x.s.acc) || "", mail = (x.r && x.r.email) || (x.s && x.s.email) || "", o = acc ? ejecDeCuenta(acc) : ""; return `<div class="small" style="margin-top:2px">${mail ? `<span class="muted">${esc(mail)}</span> <button class="linkbtn small" data-copymail="${esc(mail)}">Copiar</button>` : ""}${o ? ` ${tag(o === "Berny" ? "Bernardo" : o, OWNER_COLOR[o] || "gray")}` : ' <span class="muted">sin ejecutivo</span>'}</div>`; })()}${x.active ? "" : `<div class="small" style="margin-top:2px"><span class="tag gray">${esc(motivoInactiva(x, today))}</span></div>`}</div></div></td>
+    <td><div class="vcell"><span class="emo">${emo(x.puesto)}</span><div><div class="v-name">${esc(x.vacante)}</div><div class="v-co">${esc(x.empresa)}</div>${(() => { const acc = (x.r && x.r.acc) || (x.s && x.s.acc) || "", mail = (x.r && x.r.email) || (x.s && x.s.email) || "", o = acc ? ejecDeCuenta(acc) : ""; return `<div class="small" style="margin-top:2px">${mail ? `<span class="muted">${esc(mail)}</span> <button class="linkbtn small" data-copymail="${esc(mail)}">Copiar</button>` : ""}${o ? ` ${tag(o === "Berny" ? "Bernardo" : o, OWNER_COLOR[o] || "gray")}` : ' <span class="muted">sin ejecutivo</span>'}</div>`; })()}${!x.active ? `<div class="small" style="margin-top:2px"><span class="tag gray">${esc(motivoInactiva(x, today))}</span></div>` : x.s && x.s.modif ? `<div class="small" style="margin-top:2px"><span class="tag orange">✏️ La editaron ${x.s.nModif > 1 ? `${x.s.nModif} veces desde la pauta · última` : "el"} ${esc(fechaHora(x.s.modif))}</span></div>` : ""}</div></div></td>
     <td style="min-width:170px"><input class="cmp" data-campana="${x.id}" value="${esc(x.campana)}" placeholder="Escribe la campaña" aria-label="Campaña" ${db ? "" : "disabled"}></td>
     <td><button class="pauta-btn" data-pauta="${x.id}" aria-label="Cambiar fecha de pauta">${x.fecha ? tag(fmtDate(x.fecha), "green") : tag("Falta fecha", "yellow")}</button></td>
     <td class="num">${x.dias == null ? '<span class="muted">—</span>' : x.dias}</td>
