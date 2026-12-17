@@ -723,6 +723,10 @@ async function loadPautaStats(fresh = false) {
   const mxDay = `(i.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date`;
   const q = `WITH p(vid, d) AS (VALUES ${values})
 SELECT p.vid::text id, c.name empresa, COALESCE(vs.title, v.name) vacante, jp.name puesto, v.status,
+  (SELECT COALESCE(uu."adminId", uu.id)::text FROM "user" uu WHERE uu.id = v."userId") acc, (SELECT lower(uu.email) FROM "user" uu WHERE uu.id = v."userId") email,
+  to_char((v.deleted_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City'),'YYYY-MM-DD') borrada,
+  to_char((v.updated_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City'),'YYYY-MM-DD') cambio,
+  (SELECT to_char((MAX(vp.expires_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City'),'YYYY-MM-DD') FROM vacancy_payment vp WHERE vp.vacancy_id = v.id AND vp.deleted_at IS NULL) exp,
   COUNT(i.id) post,
   COUNT(i.id) FILTER (WHERE i.comment='Candidato no cumple con los requisitos de la pre-entrevista' OR (i.status='canceled' AND i.canceled_by='recruiter')) descs,
   COUNT(i.id) FILTER (WHERE i.attend IS TRUE OR i.attended_by_candidate IS TRUE) asist,
@@ -733,17 +737,27 @@ LEFT JOIN company c ON c.id=v."companyId"
 LEFT JOIN job_position jp ON jp.id=v."jobPositionId"
 LEFT JOIN vacancy_structured vs ON vs.vacancy_id::text=v.id::text
 LEFT JOIN interview i ON i."vacancyId"=p.vid AND i.deleted_at IS NULL AND ${mxDay} >= p.d
-GROUP BY p.vid, p.d, c.name, vs.title, v.name, jp.name, v.status`;
+GROUP BY p.vid, p.d, c.name, vs.title, v.name, jp.name, v.status, v.deleted_at, v.updated_at, v.id`;
   try {
     const res = await mcp.callTool(SERVER, TOOL, { query:q, max_rows:2000 }, { cache:{ staleTime:10 * 60 * 1000, gcTime:24 * 3600 * 1000, refresh:fresh } });
     let p = res.payload; if (typeof p === "string") { try { p = JSON.parse(p); } catch (_) {} }
     if (!Array.isArray(p)) throw { code:"tool_error" };
     if (key !== pautaStatsKey) return;
     const next = {};
-    p.forEach(r => { next[r.id] = { post:num(r.post), real:num(r.post) - num(r.descs), asist:num(r.asist), contr:num(r.contr), antes:num(r.antes), empresa:(r.empresa || "").trim(), vacante:(r.vacante || "").trim(), puesto:r.puesto || "", active:r.status === "enable" }; });
+    p.forEach(r => { next[r.id] = { post:num(r.post), real:num(r.post) - num(r.descs), asist:num(r.asist), contr:num(r.contr), antes:num(r.antes), empresa:(r.empresa || "").trim(), vacante:(r.vacante || "").trim(), puesto:r.puesto || "", active:r.status === "enable", status:r.status || "", acc:r.acc || "", email:r.email || "", borrada:r.borrada || "", cambio:r.cambio || "", exp:r.exp || "" }; });
     pautaStats = next; pautaStatsState = "ok";
   } catch (e) { if (key === pautaStatsKey) pautaStatsState = "error"; }
   render();
+}
+// (3.8) Pauta › Activas / Inactivas: en Inactivas quedan las vacantes pautadas que ya no están activas (cerradas, vencidas o borradas)
+// o que el cliente modificó/cerró aunque su espacio de publicación siga vigente
+let pautaVista = "activas";
+function motivoInactiva(x, today) {
+  const s = x.s || {};
+  if (s.borrada) return `La borraron el ${fmtShort(s.borrada)}`;
+  if (s.exp && s.exp < today) return `Su espacio venció el ${fmtShort(s.exp)}`;
+  if (s.status && s.status !== "enable") return `Cerrada o modificada${s.cambio ? ` el ${fmtShort(s.cambio)}` : ""} · su espacio sigue vigente${s.exp ? ` hasta el ${fmtShort(s.exp)}` : ""}`;
+  return "Ya no está activa";
 }
 function renderPautaTab() {
   const byId = Object.fromEntries(rows().map(r => [r.id, r]));
@@ -754,8 +768,12 @@ function renderPautaTab() {
     const fecha = DATE_RE.test(d.fecha || "") ? d.fecha : "";
     const dias = fecha ? Math.round((new Date(today + "T12:00:00") - new Date(fecha + "T12:00:00")) / 864e5) + 1 : null;
     return { id, r, s, fecha, dias, campana:d.segmentacion || "", vacante:r ? r.vacante : (s?.vacante || "Vacante"), empresa:r ? r.empresa : (s?.empresa || ""), puesto:r ? r.puesto : (s?.puesto || ""), active:!!r };
-  }).filter(x => !q || `${x.vacante} ${x.empresa} ${x.campana}`.toLowerCase().includes(q)).filter(x => { const f = FILTERS.find(z => z.id === filterId); return !f || f.id === "all" || (x.r ? f.test(x.r) : false); });
-  if (!list.length) { const fl = q || filterId !== "all"; return `<div class="state"><b>${fl ? "Ninguna vacante pautada cumple este filtro" : "Aún no hay vacantes pautadas"}</b>${fl ? "" : "Marca la fecha de pauta desde la pestaña Seguimiento y aparecerán aquí."}</div>`; }
+  }).filter(x => !q || `${x.vacante} ${x.empresa} ${x.campana}`.toLowerCase().includes(q));
+  const nAct = list.filter(x => x.active).length, nInact = list.length - nAct;
+  const vistaTabs = `<div class="seg2" style="margin:4px 0 12px;display:inline-flex">${[["activas", "Activas", nAct], ["inactivas", "Inactivas", nInact]].map(([k, l, n]) => `<button aria-pressed="${pautaVista === k}" data-pvista="${k}">${l} <span class="muted">${n}</span></button>`).join("")}</div>`;
+  list = list.filter(x => pautaVista === "inactivas" ? !x.active : x.active).filter(x => pautaVista === "inactivas" || (() => { const f = FILTERS.find(z => z.id === filterId); return !f || f.id === "all" || (x.r ? f.test(x.r) : false); })());
+  if (!list.length && pautaVista === "inactivas") return vistaTabs + `<div class="state"><b>No hay vacantes pautadas inactivas</b>Aquí aparecen las vacantes pautadas que se cerraron, vencieron, se borraron o que el cliente modificó.</div>`;
+  if (!list.length) { const fl = q || filterId !== "all"; return vistaTabs + `<div class="state"><b>${fl ? "Ninguna vacante pautada cumple este filtro" : "Aún no hay vacantes pautadas"}</b>${fl ? "" : "Marca la fecha de pauta desde la pestaña Seguimiento y aparecerán aquí."}</div>`; }
   const val = (x, k) => k === "fecha" ? x.fecha : k === "dias" ? x.dias : k === "campana" ? x.campana : k === "vacante" ? x.vacante : (x.s ? x.s[k] : null);
   const dir = pautaSort.dir === "asc" ? 1 : -1;
   list.sort((a, b) => { const x = val(a, pautaSort.k), y = val(b, pautaSort.k); if (x == null || x === "") return 1; if (y == null || y === "") return -1; return (typeof x === "number" ? x - y : String(x).localeCompare(String(y), "es")) * dir; });
@@ -764,7 +782,7 @@ function renderPautaTab() {
   const loadingCell = pautaStatsState === "loading" ? "…" : "—";
   const numCell = (x, k, cls = "") => !x.fecha ? '<span class="muted">—</span>' : x.s ? `<span class="${cls}">+${x.s[k]}</span>` : `<span class="muted">${loadingCell}</span>`;
   const body = list.map(x => `<tr ${x.active ? `data-open="${x.id}"` : ""}>
-    <td><div class="vcell"><span class="emo">${emo(x.puesto)}</span><div><div class="v-name">${esc(x.vacante)}</div><div class="v-co">${esc(x.empresa)}${x.active ? "" : ' · <span class="muted">ya no está activa</span>'}</div></div></div></td>
+    <td><div class="vcell"><span class="emo">${emo(x.puesto)}</span><div><div class="v-name">${esc(x.vacante)}</div><div class="v-co">${esc(x.empresa)}</div>${x.active ? "" : `<div class="small" style="margin-top:2px"><span class="tag gray">${esc(motivoInactiva(x, today))}</span></div>`}</div></div></td>
     <td style="min-width:170px"><input class="cmp" data-campana="${x.id}" value="${esc(x.campana)}" placeholder="Escribe la campaña" aria-label="Campaña" ${db ? "" : "disabled"}></td>
     <td><button class="pauta-btn" data-pauta="${x.id}" aria-label="Cambiar fecha de pauta">${x.fecha ? tag(fmtDate(x.fecha), "green") : tag("Falta fecha", "yellow")}</button></td>
     <td class="num">${x.dias == null ? '<span class="muted">—</span>' : x.dias}</td>
@@ -775,7 +793,7 @@ function renderPautaTab() {
     <td style="text-align:right">${db ? `<button class="end-btn" data-end="${x.id}">Quitar pauta</button>` : ""}</td>
   </tr>`).join("");
   const note = pautaStatsState === "error" ? `<div class="note">No se pudieron calcular los incrementos desde Chambas. Pica Actualizar para reintentar.</div>` : "";
-  return `${note}<div class="tablewrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div><div class="foot">${list.length} ${list.length === 1 ? "vacante pautada" : "vacantes pautadas"} · “vs antes” = postulados en el mismo número de días antes de la pauta</div>`;
+  return `${vistaTabs}${note}<div class="tablewrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div><div class="foot">${list.length} ${list.length === 1 ? "vacante pautada" : "vacantes pautadas"} · “vs antes” = postulados en el mismo número de días antes de la pauta</div>`;
 }
 const RISK_SQL = "WITH act AS (\n  SELECT v.id, MAX(vp.expires_at) AS exp\n  FROM vacancy v LEFT JOIN vacancy_payment vp ON vp.vacancy_id = v.id AND vp.deleted_at IS NULL\n  WHERE v.status='enable' AND v.deleted_at IS NULL AND COALESCE(v.is_external,false)=false AND v.job_type='traditional'\n  GROUP BY v.id\n  HAVING MAX(vp.expires_at) IS NULL OR MAX(vp.expires_at) > NOW()\n),\nvac AS (\n  SELECT act.id vid, act.exp, COALESCE(u.\"adminId\", u.id) acc, v.created_at vcreated, c.name empresa, lp.plan_type, lp.amount\n  FROM act JOIN vacancy v ON v.id=act.id\n  JOIN \"user\" u ON u.id=v.\"userId\"\n  LEFT JOIN company c ON c.id=v.\"companyId\"\n  LEFT JOIN LATERAL (SELECT vp.plan_type, vp.amount FROM vacancy_payment vp WHERE vp.vacancy_id=act.id AND vp.deleted_at IS NULL ORDER BY vp.expires_at DESC NULLS LAST LIMIT 1) lp ON true\n),\naccs AS (\n  SELECT acc, COUNT(*) vacs, (array_agg(empresa ORDER BY vcreated DESC))[1] empresa,\n    MIN(exp) prox_vence,\n    SUM(amount) FILTER (WHERE plan_type='basic_vacancy') rev_basic,\n    MIN(exp) FILTER (WHERE plan_type='basic_vacancy') prox_basic,\n    COUNT(*) FILTER (WHERE plan_type='basic_vacancy') n_basic\n  FROM vac GROUP BY acc\n),\nusr AS (SELECT a.acc, uu.id uid FROM accs a JOIN \"user\" uu ON (uu.id=a.acc OR uu.\"adminId\"=a.acc) AND uu.deleted_at IS NULL),\nlg AS (SELECT usr.acc, MAX(l.created_at) last_login, COUNT(*) FILTER (WHERE l.created_at > NOW() - interval '30 days') logins30 FROM usr JOIN login_logs l ON l.\"userId\"=usr.uid GROUP BY usr.acc),\niv AS (\n  SELECT vac.acc, COUNT(*) post30,\n    COUNT(*) FILTER (WHERE i.candidate_commitment='confirmed' OR i.candidate_will_attend IS TRUE) conf30,\n    COUNT(*) FILTER (WHERE (i.candidate_commitment='confirmed' OR i.candidate_will_attend IS TRUE) AND (i.attend IS TRUE OR i.attended_by_candidate IS TRUE)) conf_asis30\n  FROM vac JOIN interview i ON i.\"vacancyId\"=vac.vid AND i.deleted_at IS NULL AND i.created_at > NOW() - interval '30 days'\n  GROUP BY vac.acc\n),\npv AS (\n  SELECT vac.acc, AVG(COALESCE(x.post,0))::float avg_post, AVG(COALESCE(x.post,0)-COALESCE(x.descs,0))::float avg_real, AVG(COALESCE(x.asist,0))::float avg_asist\n  FROM vac LEFT JOIN (\n    SELECT i.\"vacancyId\" vid, COUNT(*) post,\n      COUNT(*) FILTER (WHERE i.comment='Candidato no cumple con los requisitos de la pre-entrevista' OR (i.status='canceled' AND i.canceled_by='recruiter')) descs,\n      COUNT(*) FILTER (WHERE i.attend IS TRUE OR i.attended_by_candidate IS TRUE) asist\n    FROM interview i WHERE i.deleted_at IS NULL AND i.\"vacancyId\" IN (SELECT vid FROM vac) GROUP BY 1\n  ) x ON x.vid=vac.vid\n  GROUP BY vac.acc\n),\nst AS (\n  SELECT vac.acc, COUNT(*) FILTER (WHERE vac.vcreated < NOW() - interval '7 days' AND NOT EXISTS (SELECT 1 FROM interview j WHERE j.\"vacancyId\"=vac.vid AND j.deleted_at IS NULL AND j.created_at > NOW() - interval '7 days')) estancadas\n  FROM vac GROUP BY vac.acc\n)\nSELECT a.acc::text acc, a.empresa, o.email, o.lada, o.phone, a.vacs::int vacs, a.n_basic::int n_basic,\n  COALESCE(a.rev_basic,0)::float rev_basic,\n  to_char((a.prox_basic AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date,'YYYY-MM-DD') prox_basic,\n  to_char((a.prox_vence AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date,'YYYY-MM-DD') prox_vence,\n  sca.status sub_status, sca.cancel_at_period_end sub_cancel, COALESCE(sca.amount,0)::float sub_amount,\n  to_char((sca.current_period_end AT TIME ZONE 'America/Mexico_City')::date,'YYYY-MM-DD') sub_fin,\n  to_char(lg.last_login AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City','YYYY-MM-DD\"T\"HH24:MI') last_login,\n  FLOOR(EXTRACT(EPOCH FROM (NOW() AT TIME ZONE 'UTC' - lg.last_login))/86400)::int dias_sin_login,\n  COALESCE(lg.logins30,0)::int logins30,\n  COALESCE(iv.post30,0)::int post30, COALESCE(iv.conf30,0)::int conf30, COALESCE(iv.conf_asis30,0)::int conf_asis30,\n  COALESCE(st.estancadas,0)::int estancadas,\n  ROUND(COALESCE(pv.avg_post,0)::numeric,1)::float avg_post, ROUND(COALESCE(pv.avg_real,0)::numeric,1)::float avg_real, ROUND(COALESCE(pv.avg_asist,0)::numeric,1)::float avg_asist\nFROM accs a\nJOIN \"user\" o ON o.id=a.acc\nLEFT JOIN lg ON lg.acc=a.acc\nLEFT JOIN iv ON iv.acc=a.acc\nLEFT JOIN st ON st.acc=a.acc\nLEFT JOIN pv ON pv.acc=a.acc\nLEFT JOIN subscription_credit_accounts sca ON sca.owner_user_id=a.acc";
 const CALIB_SQL = "WITH ev AS (\n  SELECT DISTINCT COALESCE(u.\"adminId\", u.id) acc, vp.expires_at exp\n  FROM vacancy_payment vp JOIN vacancy v ON v.id=vp.vacancy_id JOIN \"user\" u ON u.id=v.\"userId\"\n  WHERE vp.deleted_at IS NULL AND vp.expires_at BETWEEN NOW() - interval '180 days' AND NOW() - interval '15 days'\n    AND COALESCE(v.is_external,false)=false AND v.job_type='traditional'\n),\nev2 AS (\n  SELECT ev.*,\n    (SELECT MAX(l.created_at) FROM login_logs l JOIN \"user\" uu ON uu.id=l.\"userId\" WHERE (uu.id=ev.acc OR uu.\"adminId\"=ev.acc) AND l.created_at <= ev.exp - interval '7 days') last_login,\n    EXISTS (SELECT 1 FROM vacancy_payment p2 JOIN vacancy v2 ON v2.id=p2.vacancy_id JOIN \"user\" u2 ON u2.id=v2.\"userId\"\n            WHERE COALESCE(u2.\"adminId\",u2.id)=ev.acc AND p2.deleted_at IS NULL AND p2.created_at <= ev.exp + interval '15 days' AND p2.expires_at > ev.exp + interval '15 days') activo\n  FROM ev\n)\nSELECT CASE WHEN last_login IS NULL THEN 'e' WHEN exp - interval '7 days' - last_login < interval '3 days' THEN 'a' WHEN exp - interval '7 days' - last_login < interval '7 days' THEN 'b' WHEN exp - interval '7 days' - last_login < interval '14 days' THEN 'c' WHEN exp - interval '7 days' - last_login < interval '30 days' THEN 'd' ELSE 'e' END b,\n  count(*)::int n, avg(activo::int)::float p\nFROM ev2 GROUP BY 1 ORDER BY 1";
@@ -5473,6 +5491,50 @@ const sheetNote = () => sheetState === "ok" ? `<div class="small muted" style="m
   : sheetState === "loading" ? `<div class="note">Leyendo la hoja de Revenue…</div>`
   : sheetState === "error" ? `<div class="note">No se pudo leer la hoja de Revenue (${esc(sheetErr)}). Estás viendo el cálculo con datos del sistema, que puede no cuadrar. Revisa que Google Drive esté conectado y vuelve a intentar. <button class="linkbtn" data-sheetretry>Reintentar</button></div>` : "";
 
+// ---------- (3.8) Insights › Pauta y renovación ----------
+// ¿Las cuentas a las que se les pautó una vacante renuevan más? Para cada cuenta pautada se toma su PRIMERA renovación (de la hoja Revenue)
+// que cae después de la fecha de pauta: renovó / no renovó (canceló o ya pasó la fecha sin pagar) / todavía no le toca.
+// Se compara contra las cuentas sin pauta cuyas renovaciones cayeron en las mismas fechas.
+function renderPautaRenov() {
+  if (sheetState === "idle") loadSheet();
+  if (pautaStatsState === "idle") loadPautaStats();
+  if (sheetState !== "ok") return `<div class="state"><b>${sheetState === "error" ? "No se pudo leer la hoja de Revenue" : "Leyendo la hoja de Revenue…"}</b>La tasa de renovación sale de la hoja Revenue.</div>`;
+  const hoy = localToday();
+  const pautas = Object.entries(pautaDocs).filter(([id, d]) => d && d.status === "Pautada" && DATE_RE.test(d.fecha || "")).map(([id, d]) => {
+    const r = raw.find(v => v.id === id), st = pautaStats[id] || {};
+    return { id, fecha:d.fecha, acc:(r && r.acc) || st.acc || "", email:String((r && r.email) || st.email || "").toLowerCase(), empresa:(r && r.empresa) || st.empresa || "", vacante:(r && r.vacante) || st.vacante || "" };
+  }).filter(x => x.acc || x.email);
+  if (!pautas.length) return `<div class="state"><b>Todavía no hay vacantes pautadas con fecha</b>Marca la fecha de pauta en Pauta para medir la renovación.</div>`;
+  const desde = pautas.map(x => x.fecha).sort()[0];
+  const ren = sheetToRenov(desde, sumaDias(hoy, 70)).filter(x => !x.extra);
+  const mismaCuenta = (x, p) => (p.acc && x.acc === p.acc) || (p.email && String(x.email || "").toLowerCase() === p.email);
+  const resultado = x => x.estado === "renovado" ? "si" : x.estado === "cancelada" ? "no" : x.due < hoy ? "no" : "pend";
+  // una fila por cuenta: su pauta más antigua y la primera renovación que le toca después
+  const porCuenta = {};
+  pautas.sort((a, b) => a.fecha.localeCompare(b.fecha)).forEach(p => { const k = p.acc || p.email; if (!porCuenta[k]) porCuenta[k] = { ...p, vacs:[p.vacante] }; else porCuenta[k].vacs.push(p.vacante); });
+  const filas = Object.values(porCuenta).map(p => {
+    const sig = ren.filter(x => mismaCuenta(x, p) && x.due >= p.fecha).sort((a, b) => a.due.localeCompare(b.due))[0];
+    return { ...p, ren:sig || null, res:sig ? resultado(sig) : "sin" };
+  });
+  const decididas = filas.filter(f => f.res === "si" || f.res === "no"), si = decididas.filter(f => f.res === "si").length;
+  // comparación: cuentas SIN pauta con renovación en las mismas fechas (desde la primera pauta hasta hoy)
+  const conPauta = new Set(filas.map(f => f.acc || f.email));
+  const sinP = ren.filter(x => x.due >= desde && x.due < hoy && !conPauta.has(x.acc) && !conPauta.has(String(x.email || "").toLowerCase()));
+  const sinPdec = sinP.filter(x => resultado(x) !== "pend"), sinPsi = sinPdec.filter(x => resultado(x) === "si").length;
+  const pct = (a, b) => b ? Math.round(a / b * 100) + "%" : "—";
+  const tagRes = f => f.res === "si" ? tag("Renovó", "green") : f.res === "no" ? tag(f.ren && f.ren.estado === "cancelada" ? "Canceló" : "No pagó", "red") : f.res === "pend" ? tag("Todavía no le toca", "gray") : tag("Sin renovación en la hoja", "gray");
+  filas.sort((a, b) => ({ no:0, si:1, pend:2, sin:3 })[a.res] - ({ no:0, si:1, pend:2, sin:3 })[b.res] || b.fecha.localeCompare(a.fecha));
+  return `<div class="tk-grid" style="margin-top:6px">
+      <div class="tk-kpi" style="cursor:default"><div class="tk-kl">Renuevan con pauta</div><div class="tk-kv" style="color:#0f7b6c">${pct(si, decididas.length)}</div><div class="small muted">${si} de ${decididas.length} cuentas a las que ya les tocó renovar</div></div>
+      <div class="tk-kpi" style="cursor:default"><div class="tk-kl">Renuevan sin pauta</div><div class="tk-kv">${pct(sinPsi, sinPdec.length)}</div><div class="small muted">${sinPsi} de ${sinPdec.length} renovaciones en las mismas fechas</div></div>
+      <div class="tk-kpi" style="cursor:default"><div class="tk-kl">Diferencia</div><div class="tk-kv">${decididas.length && sinPdec.length ? ((Math.round(si / decididas.length * 100) - Math.round(sinPsi / sinPdec.length * 100)) >= 0 ? "+" : "") + (Math.round(si / decididas.length * 100) - Math.round(sinPsi / sinPdec.length * 100)) + " pts" : "—"}</div><div class="small muted">con pauta vs sin pauta</div></div>
+      <div class="tk-kpi" style="cursor:default"><div class="tk-kl">Cuentas pautadas</div><div class="tk-kv">${filas.length}</div><div class="small muted">${filas.filter(f => f.res === "pend").length} todavía no les toca renovar</div></div>
+    </div>
+    <div class="tablewrap" style="margin-top:14px"><table style="min-width:820px"><thead><tr><th><button>Cuenta</button></th><th><button>Vacante pautada</button></th><th><button>Pautada el</button></th><th><button>Renovación que le tocaba</button></th><th><button>Resultado</button></th></tr></thead><tbody>
+    ${filas.map(f => `<tr><td><div class="v-name">${esc(f.empresa || f.email)}</div><div class="v-co">${esc(f.email)}</div></td><td class="small">${f.vacs.map(esc).join("<br>")}</td><td class="small">${esc(fmtShort(f.fecha))}</td><td class="small">${f.ren ? `${esc(fmtShort(f.ren.due))} · ${money(f.ren.amount)}${f.ren.paid ? ` · pagó ${money(f.ren.paid)}` : ""}` : '<span class="muted">—</span>'}</td><td>${tagRes(f)}</td></tr>`).join("")}
+    </tbody></table></div>
+    <div class="foot">Fuente: hoja Revenue (renovaciones) y fechas de pauta del CRM · se toma la primera renovación de cada cuenta después de su fecha de pauta · “No pagó” = ya pasó la fecha de renovación y la hoja no lo tiene como pagado · las cuentas a las que todavía no les toca renovar no cuentan en el % · “sin pauta” = renovaciones de cuentas no pautadas que vencieron entre la primera pauta y hoy</div>`;
+}
 // ---------- Notas por cliente + Insights › Clientes ----------
 let notas = {}, notaOpen = null, cliRows = [], cliState = "idle", cliSort = "invertido", sheetTotales = {};
 const NOTA_AUTORES = ["Rodrigo", "Berny", "Moy", "Aitana", "Ilan", "Marina"];
@@ -6509,8 +6571,8 @@ function renderInner() {
   if (section === "sop") { if (riskState === "idle") { loadRisk(); return; } $("content").innerHTML = renderSoporte(); return; }
   if (section === "fact") { if (riskState === "idle") { loadRisk(); return; } if (sheetState === "idle") loadSheet(); $("content").innerHTML = renderFacturas(); return; }
   if (section === "todo") { if (todoView === "kapso") todoView = "hoy"; const nAtr = (packRows.length || riskRows.length) ? nTareas(todoPendientesTodas()) : 0; const nPP = Object.values(pautaReq).filter(x => x.decision === "si" && x.estado === "pendiente").length; $("seg").innerHTML = `<button aria-pressed="${todoView === "hoy"}" data-todoview="hoy">Tareas de hoy</button><button aria-pressed="${todoView === "ayer"}" data-todoview="ayer">Tareas de ayer</button><button aria-pressed="${todoView === "semana"}" data-todoview="semana">Esta semana</button><button aria-pressed="${todoView === "atr"}" data-todoview="atr">Pendientes<span class="n ${nAtr ? "zero" : ""}">${nAtr}</span></button><button aria-pressed="${todoView === "pp"}" data-todoview="pp">Por pautar<span class="n">${nPP}</span></button><button aria-pressed="${todoView === "prog"}" data-todoview="prog">Progreso</button>`; if (todoView === "pp") { $("content").innerHTML = renderPorPautar(); return; } cargarTodo(); if (cancDState === "idle" && cancelState === "ok") setTimeout(() => loadCancData(), 0); if (todoView === "prog") { $("content").innerHTML = renderProgreso(); return; } if (todoView === "kapso") { $("content").innerHTML = renderKapsoNotas(); return; } if (todoView === "atr" || todoView === "ayer" || todoView === "semana") { $("content").innerHTML = renderTodo(todoView); return; } $("content").innerHTML = renderTodo(); return; }
-  if (section === "ins") $("seg").innerHTML = [["canc90", "Cancelaciones · 90 días"], ["canc30", "Cancelaciones · 30 días"], ["cancres", "Cancelaciones · 90 vs 30"], ["resp", "Tiempo de respuesta"], ["clientes", "Clientes"], ["contratados", "Contratados"], ["comunicacion", "Comunicación"]].map(([id, l]) => `<button aria-pressed="${insView === id}" data-insview="${id}">${l}</button>`).join("");
-  if (section === "ins") { if (cancDState === "idle") loadCancData(); $("content").innerHTML = insView === "comunicacion" ? renderComunicacion() : insView === "contratados" ? renderContratadosIns() : insView === "clientes" ? renderClientes() : insView === "resp" ? renderRespuesta() : insView === "cancres" ? renderCancResumen() : renderCancelaciones(insView === "canc30" ? 30 : 90); if (openId) renderPanel(); return; }
+  if (section === "ins") $("seg").innerHTML = [["canc90", "Cancelaciones · 90 días"], ["canc30", "Cancelaciones · 30 días"], ["cancres", "Cancelaciones · 90 vs 30"], ["resp", "Tiempo de respuesta"], ["clientes", "Clientes"], ["contratados", "Contratados"], ["comunicacion", "Comunicación"], ["pautaren", "Pauta y renovación"]].map(([id, l]) => `<button aria-pressed="${insView === id}" data-insview="${id}">${l}</button>`).join("");
+  if (section === "ins") { if (cancDState === "idle") loadCancData(); $("content").innerHTML = insView === "pautaren" ? renderPautaRenov() : insView === "comunicacion" ? renderComunicacion() : insView === "contratados" ? renderContratadosIns() : insView === "clientes" ? renderClientes() : insView === "resp" ? renderRespuesta() : insView === "cancres" ? renderCancResumen() : renderCancelaciones(insView === "canc30" ? 30 : 90); if (openId) renderPanel(); return; }
   if (section === "cal" && calView === "pack") {
     if (riskState === "idle") loadRisk();
     const sw = `<div class="seg2">${[["seg", "Seguimiento"], ["coh", "Cohortes"]].map(([id, l]) => `<button aria-pressed="${packView === id}" data-packview="${id}">${l}</button>`).join("")}</div>`;
@@ -6909,6 +6971,7 @@ document.addEventListener("click", e => {
   if (t.closest("[data-sumstop]")) { if (bulkSum) bulkSum.stop = true; return; }
   if (t.closest("[data-undo]")) { const f = undoFn; undoFn = null; $("toast").classList.remove("on", "interactive"); if (f) f(); return; }
   const eb = t.closest("[data-end]"); if (eb) { endPauta(eb.dataset.end); return; }
+  const pvis_ = t.closest("[data-pvista]"); if (pvis_) { pautaVista = pvis_.dataset.pvista; render(); return; }
   const ps = t.closest("[data-psort]"); if (ps) { if (ps.dataset.psort === "_end") return; const k = ps.dataset.psort; pautaSort = pautaSort.k === k ? { k, dir:pautaSort.dir === "asc" ? "desc" : "asc" } : { k, dir:k === "vacante" || k === "campana" ? "asc" : "desc" }; render(); return; }
   if (t.closest("input, textarea")) return;
   if (t.closest("a")) return;
