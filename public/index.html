@@ -727,6 +727,7 @@ SELECT p.vid::text id, c.name empresa, COALESCE(vs.title, v.name) vacante, jp.na
   to_char((v.deleted_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City'),'YYYY-MM-DD') borrada,
   to_char((v.updated_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City'),'YYYY-MM-DD') cambio,
   (SELECT to_char((MAX(vp.expires_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City'),'YYYY-MM-DD') FROM vacancy_payment vp WHERE vp.vacancy_id = v.id AND vp.deleted_at IS NULL) exp,
+  (SELECT vp.status FROM vacancy_payment vp WHERE vp.vacancy_id = v.id AND vp.deleted_at IS NULL ORDER BY vp.expires_at DESC NULLS LAST LIMIT 1) pago,
   COUNT(i.id) post,
   COUNT(i.id) FILTER (WHERE i.comment='Candidato no cumple con los requisitos de la pre-entrevista' OR (i.status='canceled' AND i.canceled_by='recruiter')) descs,
   COUNT(i.id) FILTER (WHERE i.attend IS TRUE OR i.attended_by_candidate IS TRUE) asist,
@@ -744,7 +745,7 @@ GROUP BY p.vid, p.d, c.name, vs.title, v.name, jp.name, v.status, v.deleted_at, 
     if (!Array.isArray(p)) throw { code:"tool_error" };
     if (key !== pautaStatsKey) return;
     const next = {};
-    p.forEach(r => { next[r.id] = { post:num(r.post), real:num(r.post) - num(r.descs), asist:num(r.asist), contr:num(r.contr), antes:num(r.antes), empresa:(r.empresa || "").trim(), vacante:(r.vacante || "").trim(), puesto:r.puesto || "", active:r.status === "enable", status:r.status || "", acc:r.acc || "", email:r.email || "", borrada:r.borrada || "", cambio:r.cambio || "", exp:r.exp || "" }; });
+    p.forEach(r => { next[r.id] = { post:num(r.post), real:num(r.post) - num(r.descs), asist:num(r.asist), contr:num(r.contr), antes:num(r.antes), empresa:(r.empresa || "").trim(), vacante:(r.vacante || "").trim(), puesto:r.puesto || "", active:r.status === "enable", status:r.status || "", acc:r.acc || "", email:r.email || "", borrada:r.borrada || "", cambio:r.cambio || "", exp:r.exp || "", pago:r.pago || "" }; });
     pautaStats = next; pautaStatsState = "ok";
   } catch (e) { if (key === pautaStatsKey) pautaStatsState = "error"; }
   render();
@@ -756,12 +757,16 @@ let pautaVista = "activas";
 function estadoPauta(x, today) {
   if (x.active) return "activas";
   const s = x.s || {};
-  if (!s.borrada && s.status && s.status !== "enable" && s.exp && s.exp >= today && s.cambio && x.fecha && s.cambio >= x.fecha) return "modificadas";
+  // modificada = su espacio de publicación sigue ACTIVO (pago activo, no cancelado, sin vencer) pero la vacante ya no, y el cambio fue después de pautarla
+  // si canceló la suscripción (pago “cancelled”), aunque le queden días, es inactiva
+  if (!s.borrada && s.status && s.status !== "enable" && (s.pago === "active" || s.pago === "paid") && s.exp && s.exp >= today && s.cambio && x.fecha && s.cambio >= x.fecha) return "modificadas";
   return "inactivas";
 }
 function motivoInactiva(x, today) {
   const s = x.s || {};
   if (s.borrada) return `La borraron el ${fmtShort(s.borrada)}`;
+  if (s.pago === "expired" && s.exp && s.exp >= today) return `Su pago falló o expiró${s.cambio ? ` · vacante cerrada el ${fmtShort(s.cambio)}` : ""}`;
+  if (s.pago === "cancelled" || s.pago === "canceled") return `Canceló su suscripción${s.cambio ? ` (vacante cerrada el ${fmtShort(s.cambio)})` : ""}${s.exp && s.exp >= today ? ` · le quedan días hasta el ${fmtShort(s.exp)}` : ""}`;
   if (s.exp && s.exp < today) return `Su espacio venció el ${fmtShort(s.exp)}`;
   if (s.status && s.status !== "enable") return `${x.vista === "modificadas" ? "Modificada" : "Cerrada"}${s.cambio ? ` el ${fmtShort(s.cambio)}` : ""}${x.vista !== "modificadas" && s.cambio && x.fecha && s.cambio < x.fecha ? " (antes de pautarla)" : ""} · su espacio sigue vigente${s.exp ? ` hasta el ${fmtShort(s.exp)}` : ""}`;
   return "Ya no está activa";
