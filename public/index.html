@@ -2590,6 +2590,7 @@ async function marcarSegEnviado(sub, deshacer) {
 }
 // ---------- Seguimiento 8/15 días: respuestas a los templates de Kapso ----------
 const SEG_TPL = /^seguimiento_(8|15)dias_(aitana|ilan|bernardo)$/i;
+const BIEN_TPL_RE = /^bienvenida_(aitana|ilan|bernardo)$/i;
 const CONTR_TPL_RE = /^confirmar_contratacion_(aitana|ilan|bernardo)$/i;
 const REP_TPL_RE = /^confirmar_vacante_activa_(aitana|ilan|bernardo)$/i;
 // Ilan salió de Growth (3 dic): si alguien responde a un template viejo de Ilan, le toca a Aitana
@@ -2616,6 +2617,8 @@ async function loadSegResp(fresh = false) {
         const mc = String(tpl).match(CONTR_TPL_RE) || mrep;
         if (mc) { const tp = mrep ? "rep" : "contr"; const id = conv + "|" + tp; const e = envios[id] || (envios[id] = { conv, ph, tipo:tp, owner:SEG_TPL_OWNER[mc[1].toLowerCase()], template:tpl, sentSec, sentAt:new Date(sentSec * 1000).toISOString(), content:"", envs:[], nombre:k.contact_name || "" });
           e.envs.push({ sentSec, content:k.content || "" }); if (sentSec < e.sentSec) { e.sentSec = sentSec; e.sentAt = new Date(sentSec * 1000).toISOString(); } e.content = e.envs.sort((a, b) => a.sentSec - b.sentSec).map(x => x.content).join(" ‖ "); return; }
+        const mb = String(tpl).match(BIEN_TPL_RE);
+        if (mb) { const id = conv + "|bien"; if (!envios[id] || envios[id].sentSec < sentSec) envios[id] = { conv, ph, tipo:"bien", owner:SEG_TPL_OWNER[mb[1].toLowerCase()], template:tpl, sentSec, sentAt:new Date(sentSec * 1000).toISOString(), content:k.content || "", nombre:k.contact_name || "" }; return; }
         const mt = String(tpl).match(SEG_TPL); if (!mt) return;
         const tipo = mt[1] === "15" ? "seg15" : "seg8";
         const id = conv + "|" + tipo;
@@ -2658,11 +2661,11 @@ async function armarSegSnap() {
   if (!db || !esDiaHab(hoy) || hora < 7 || loadState !== "ok" || !raw.length || (packState !== "ok" && packState !== "error")) return;
   segSnapPaso = "armando"; segSnapErr = "";
   todoTasks();
-  const lunes = new Date(hoy + "T12:00:00").getDay() === 1;
+  const huecoDias = diasCubiertos(hoy).length - 1; // días no hábiles antes de hoy (fin de semana / feriados)
   const fila = t => { const r = t.vac || {}; const tel = [t.a && t.a.wa, t.a && t.a.tel, r.wa, r.tel].map(x => normPh(x)).find(x => x && x.length >= 10) || "";
     return { telefono:tel, owner:ownerOf({ ...t, d:todoDocs[t.key] || null }) || ASIGNABLES[0] || "", empresa:r.empresa || t.a.empresa || "", vacante:r.vacante || "", postulados:num(r.post), filtros:num(r.real), asistencias:num(r.asist), dia:t.segDia }; };
   // las que cumplen exactamente 8 / 15 días hoy (el lunes también las que cumplieron el sábado y domingo)
-  const toca = (t, n) => t.segDia === n || (lunes && t.segDia > n && t.segDia <= n + 2);
+  const toca = (t, n) => t.segDia >= n && t.segDia <= n + huecoDias;
   const doc = { at:hoyMx(), seg8:ultSegBase.filter(t => t.tipo === "seg8" && toca(t, 8)).map(fila).filter(x => x.telefono), seg15:ultSegBase.filter(t => t.tipo === "seg15" && toca(t, 15)).map(fila).filter(x => x.telefono) };
   // UN solo CSV por sección por día: el primero que lo arma lo "reclama" (escritura atómica); si ya existía, se usa el que ya estaba y nunca se sobrescribe
   try {
@@ -2678,6 +2681,102 @@ async function armarSegSnap() {
     segSnapDia = hoy;
   } catch (e) { segSnapErr = (e && (e.message || e.code)) || "error"; }
   segSnapPaso = "";
+}
+// ---------- (3.8) Bienvenida: CSV del día (lunes a viernes, 7 am) con las cuentas que publicaron su PRIMERA vacante en los días que cubre hoy
+// (ayer; si ayer no fue hábil, desde el último día hábil). Template bienvenida_{persona}, columnas phone_number, vacante. Se manda UNA sola vez (sin reintentos).
+let bienSnap = null, bienSnapDia = "", bienSnapCargando = false, bienSnapUlt = 0, bienCsv = [];
+async function cargarBienSnap() {
+  const hoy = localToday();
+  if (!db || bienSnapCargando || (bienSnapDia === hoy && bienSnap)) return;
+  if (bienSnapDia === hoy && Date.now() - bienSnapUlt < 20000) return;
+  bienSnapCargando = true; bienSnapUlt = Date.now();
+  try { const sn = await db.collection("bien_csv").doc(hoy).get(); bienSnap = sn.exists ? sn.data() : null; bienSnapDia = hoy; } catch (_) {}
+  try { if (!bienSnap) await armarBienSnap(); } catch (_) {}
+  bienSnapDia = hoy; bienSnapCargando = false; render();
+}
+async function armarBienSnap() {
+  const hoy = localToday(), hora = Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(new Date()));
+  if (!db || !mcp || !esDiaHab(hoy) || hora < 7 || !accOwnerListo) return;
+  const dias = diasCubiertos(hoy);
+  const q = `WITH primera AS (
+      SELECT DISTINCT ON (COALESCE(u."adminId", u.id)) COALESCE(u."adminId", u.id) acc, v.id vid, v.name panel, v.created_at
+      FROM vacancy v JOIN "user" u ON u.id = v."userId"
+      WHERE COALESCE(v.is_external, false) = false AND v.job_type IS DISTINCT FROM 'ai_work'
+      ORDER BY COALESCE(u."adminId", u.id), v.created_at)
+    SELECT p.acc::text acc, p.panel vacante, to_char((p.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date,'YYYY-MM-DD') dia,
+      a.email, COALESCE(a.lada,'') || COALESCE(a.phone,'') tel, (SELECT c.name FROM vacancy v2 JOIN company c ON c.id = v2."companyId" WHERE v2.id = p.vid) empresa
+    FROM primera p JOIN "user" a ON a.id = p.acc
+    WHERE (p.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Mexico_City')::date IN (${dias.map(d => `'${d}'`).join(",")})
+      AND EXISTS (SELECT 1 FROM vacancy_payment vp WHERE vp.vacancy_id = p.vid AND vp.deleted_at IS NULL)
+      AND a.email NOT LIKE '%@chambas.ai' AND a.deleted_at IS NULL`;
+  const res = await mcp.callTool(SERVER, TOOL, { query:q, max_rows:500 });
+  let rows = res && res.payload; if (typeof rows === "string") { try { rows = JSON.parse(rows); } catch (_) {} } if (!Array.isArray(rows)) throw new Error("consulta");
+  const filas = [];
+  for (const x of rows) {
+    let owner = ejecDeCuenta(x.acc);
+    if (!owner || !EJECUTIVOS.includes(owner)) { owner = pickCuenta(); const doc = { owner, at:hoyMx(), por:"cuenta nueva (bienvenida)" }; try { if (await guardarDuenoSiLibre(x.acc, doc)) accOwner = { ...accOwner, [x.acc]:doc }; else owner = ejecDeCuenta(x.acc) || owner; } catch (_) {} }
+    // teléfono completo (lada + 10 dígitos); si está mal capturado no se manda (se ve en la lista como aviso)
+    const crudo = String(x.tel || "").replace(/\D/g, ""); const tel = crudo.length >= 12 ? normPh(crudo) : "";
+    if (!tel) { filas.push({ acc:x.acc, telefono:"", owner, empresa:String(x.empresa || x.email || "").trim(), vacante:String(x.vacante || "").trim(), dia:x.dia, email:x.email || "", malTel:crudo }); continue; }
+    filas.push({ acc:x.acc, telefono:tel, owner, empresa:String(x.empresa || x.email || "").trim(), vacante:String(x.vacante || "").trim(), dia:x.dia, email:x.email || "" });
+  }
+  const doc = { at:hoyMx(), dias, bien:filas };
+  const ref = db.collection("bien_csv").doc(hoy);
+  const sn = await ref.get(); if (sn.exists) { bienSnap = sn.data(); bienSnapDia = hoy; return; }
+  let ok; try { ok = await ref.claim(doc); } catch (_) { const s1 = await ref.get(); if (s1.exists) { bienSnap = s1.data(); bienSnapDia = hoy; return; } await ref.set(doc); ok = true; }
+  if (ok) bienSnap = doc; else { const s2 = await ref.get(); bienSnap = s2.exists ? s2.data() : null; }
+  bienSnapDia = hoy;
+}
+function descargarBienCsv() {
+  if (!bienCsv.length) { toast("No hay números para descargar"); return; }
+  const cel = v => { const x = String(v == null ? "" : v); return /[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x; };
+  const texto = ["phone_number,vacante", ...bienCsv.map(r => `${cel("+" + r.telefono)},${cel(r.vacante)}`)].join("\n") + "\n";
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([texto], { type:"text/csv;charset=utf-8" }));
+  const quien = { Aitana:"aitana", Berny:"bernardo", Ilan:"ilan" }[todoFilter];
+  a.download = `whatsapp-bienvenida${quien ? "-" + quien : ""}-${localToday()}.csv`;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  toast(`Descargado: ${bienCsv.length} ${bienCsv.length === 1 ? "cuenta" : "cuentas"}`);
+}
+async function marcarBienEnviado(deshacer) {
+  if (!db || !bienSnap) return;
+  const hoy = localToday(), pref = `bienenv:${hoy}:`;
+  const filas = (bienSnap.bien || []).filter(x => x.telefono && (!TODO_FILTRO_PERSONAS.includes(todoFilter) || x.owner === todoFilter));
+  let n = 0;
+  for (const x of filas) {
+    const key = pref + x.acc;
+    if (deshacer) { if (!todoDocs[key]) continue; const nd = { ...todoDocs }; delete nd[key]; todoDocs = nd; try { await db.collection("todo").doc(key).delete(); } catch (_) {} n++; continue; }
+    if (todoDocs[key]) continue;
+    // la bienvenida se registra como tarea hecha, pero NO como contacto de Comunicación: no genera recordatorios ni reintentos
+    const doc = { owner:x.owner, tipo:"bien", acc:x.acc, creada:hoyMx(), asig:hoy, done:true, doneAt:hoyMx(), doneBy:myId || null, doneOwner:x.owner, cierre:"template de bienvenida enviado",
+      snap:{ grupo:"Bienvenida", head:`Bienvenida a ${x.empresa || x.telefono}`, line:x.vacante || "", empresa:x.empresa || "", email:x.email || "", tel:"+" + x.telefono, wa:x.telefono } };
+    todoDocs = { ...todoDocs, [key]:doc }; n++;
+    try { await db.collection("todo").doc(key).set(doc); } catch (_) {}
+  }
+  render(); toast(deshacer ? `Se quitó el envío (${n})` : `Listo: ${n} ${n === 1 ? "bienvenida enviada" : "bienvenidas enviadas"}`);
+}
+function bienBloque() {
+  cargarBienSnap();
+  const hoy = localToday();
+  if (!esDiaHab(hoy)) { bienCsv = []; return `<div class="small muted" style="margin-top:10px">El CSV de bienvenida sale de lunes a viernes a las 7 am (los feriados no hay).</div>`; }
+  const hora = Number(new Intl.DateTimeFormat("en-US", { timeZone:"America/Mexico_City", hour:"numeric", hour12:false }).format(new Date()));
+  if (!bienSnap || bienSnapDia !== hoy) { bienCsv = []; return `<div style="margin-top:10px"><button class="end-btn" disabled>⬇ Descargar CSV de WhatsApp · Bienvenida</button><span class="small muted" style="margin-left:8px">${hora < 7 ? "El CSV de hoy se arma a las 7 am" : "Armando la lista de cuentas nuevas…"}</span></div>`; }
+  const todas = (bienSnap.bien || []).filter(x => !TODO_FILTRO_PERSONAS.includes(todoFilter) || x.owner === todoFilter);
+  const malas = todas.filter(x => !x.telefono), filas = todas.filter(x => x.telefono);
+  const pref = `bienenv:${hoy}:`;
+  const pend = filas.filter(x => !todoDocs[pref + x.acc]);
+  bienCsv = filas;
+  const env = filas.length - pend.length;
+  const btnEnv = !filas.length ? "" : !pend.length
+    ? `<span class="tag green" style="margin-left:8px">✓ Template enviado · ${env} ${env === 1 ? "cuenta" : "cuentas"}</span> <button class="linkbtn small" data-bienenvundo="1">Deshacer</button>`
+    : `<button class="btn-primary" style="margin-left:8px" data-bienenv="1" ${db ? "" : "disabled"}>✓ Ya envié el template${TODO_FILTRO_PERSONAS.includes(todoFilter) ? "" : " (todos)"} · ${pend.length} ${pend.length === 1 ? "cuenta" : "cuentas"}</button>`;
+  const quien = { Aitana:"aitana", Berny:"bernardo", Ilan:"ilan" }[todoFilter];
+  const dias = (bienSnap.dias || []).map(d => fmtShort(d)).join(", ");
+  const porO = {}; pend.forEach(x => { (porO[x.owner || "Sin asignar"] ||= []).push(x); });
+  const lista = pend.length ? `<div style="margin-top:14px;padding:12px 16px;border:1px solid var(--border, #e9e9e7);border-radius:10px"><div class="small muted">Cuentas nuevas a las que hay que dar la bienvenida hoy · ${pend.length} · al marcar “Ya envié el template” esta lista se quita y aquí abajo te salen las respuestas</div>
+    ${Object.entries(porO).map(([o, xs]) => `<div style="margin-top:10px">${Object.keys(porO).length > 1 ? `<div class="small" style="margin-bottom:4px">${tag(o === "Berny" ? "Bernardo" : o, OWNER_COLOR[o] || "gray")} <span class="muted">${xs.length}</span></div>` : ""}<ul style="margin:0;padding-left:20px;line-height:1.6">${xs.map(x => `<li><b>${esc(x.empresa || "Sin nombre")}</b> <span class="muted small">· +${esc(x.telefono)}</span> <span class="small">— ${esc(x.vacante || "Vacante")} <span class="muted">· publicó el ${esc(fmtShort(x.dia))}</span></span></li>`).join("")}</ul></div>`).join("")}</div>` : "";
+  return `<div style="margin-top:10px"><button class="end-btn" data-biencsv="1" ${filas.length ? "" : "disabled"}>⬇ Descargar CSV de WhatsApp · Bienvenida (${filas.length} ${filas.length === 1 ? "cuenta" : "cuentas"})</button>${btnEnv}
+    <span class="small muted" style="margin-left:8px">armado ${esc(fechaHora(isoDeMx(bienSnap.at)))} · cuentas que publicaron su primera vacante el ${esc(dias)} · template: <b>bienvenida_${quien || "{persona}"}</b>${quien ? "" : " (elige a una persona para bajar solo sus números)"}</span>
+    <div class="small muted" style="margin-top:6px">Columnas: phone_number, vacante · se manda una sola vez (no tiene reintentos)</div>${malas.length ? `<div class="small" style="margin-top:6px"><span class="tag red">⚠️ ${malas.length} sin teléfono válido (no van en el CSV)</span> <span class="muted">${malas.map(x => `${esc(x.empresa)} (${esc(x.email)}${x.malTel ? `, tel. ${esc(x.malTel)}` : ""})`).join(" · ")} — escríbeles por correo o corrige su teléfono</span></div>` : ""}${lista}</div>`;
 }
 // ---------- Reasignar cuentas subiendo un CSV (columnas: correo / email y asignar_a / dueño / ejecutivo) ----------
 const NOMBRE_EJEC = { bernardo:"Berny", berny:"Berny", aitana:"Aitana", ilan:"Ilan" };
@@ -3323,7 +3422,7 @@ const OTRAS_GRUPOS = ["Otras tareas"];
 // orden de prioridad (3.6): 1. Soporte · 2. Atención a cliente · 3. Revenue · 4. Vacantes · 5. Facturación
 const TODO_MACROS = [
   ["Soporte", ["Soporte"]],
-  ["Atención a cliente", ["Seguimiento", "Reintentos"]],
+  ["Atención a cliente", ["Bienvenida", "Seguimiento", "Reintentos"]],
   ["Revenue", ["Cancelaciones", "Pagos fallidos", "Upsells", "Reactivaciones", "Recordatorios"]],
   ["Vacantes", ["Cuentas $2,500", "Sin postulaciones", "Decisión de pauta", "Retro candidatos", "Contrataciones"]],
   ["Facturación", ["Factura"]],
@@ -3587,7 +3686,7 @@ function todoTasks() {
   const wC = new Date(hoy + "T12:00:00").getDay();
   // solo el 8 dic (arranque): todos los que dijeron "me contrataron" antes de hoy en vacantes activas; desde el 9 dic, solo los del día anterior
   const contrTodosHoy = hoy === "2026-12-08";
-  const diasContr = !esDiaHab(hoy) || horaMxC < 7 ? [] : wC === 1 ? [sumaDias(hoy, -3), sumaDias(hoy, -2), sumaDias(hoy, -1)] : [sumaDias(hoy, -1)];
+  const diasContr = !esDiaHab(hoy) || horaMxC < 7 ? [] : diasCubiertos(hoy); // (3.8) con feriados: desde el último día hábil
   const porVacC = {};
   contratados.filter(c => !esSi(c.confirmado) && c.marco && (contrTodosHoy ? String(c.marco).slice(0, 10) < hoy : diasContr.includes(String(c.marco).slice(0, 10)))).forEach(c => { (porVacC[c.vid] ||= []).push(c); });
   Object.entries(porVacC).forEach(([vid, cs]) => {
@@ -3839,10 +3938,10 @@ function todoTasks() {
     const ph = x.ph, r = raw.find(v => normPh(v.wa) === ph) || {};
     const base = `segresp:${x.tipo}:${x.conv}:${x.sentSec}`, d0 = todoDocs[base];
     const key = d0 && d0.done && d0.doneAt && x.replyAt > isoDeMx(d0.doneAt) ? `${base}:${x.replyAt.slice(0, 16)}` : base;
-    tasks.push({ key, conv:x.conv, acc:r.acc || ("tel:" + ph), fixedOwner:x.owner, grupo:"Seguimiento", tipo:x.tipo + "r", tipoVista:x.tipo, peso:-(Date.now() - new Date(x.replyAt)) / 36e5,
+    tasks.push({ key, conv:x.conv, acc:r.acc || ("tel:" + ph), fixedOwner:x.owner, grupo:x.tipo === "bien" ? "Bienvenida" : "Seguimiento", tipo:x.tipo + "r", tipoVista:x.tipo === "bien" ? "bienr" : x.tipo, peso:-(Date.now() - new Date(x.replyAt)) / 36e5,
       asig:asignacionTicket(x.replyAt) > hoy ? hoy : asignacionTicket(x.replyAt),
       a:{ empresa:r.empresa || x.nombre || "+" + ph, email:r.email || "", tel:r.tel || "+" + ph, wa:ph },
-      head:`💬 <b>${esc(r.empresa || x.nombre || "+" + ph)}</b> respondió al seguimiento de ${x.tipo === "seg15" ? "15" : "8"} días`,
+      head:x.tipo === "bien" ? `💬 <b>${esc(r.empresa || x.nombre || "+" + ph)}</b> respondió a la bienvenida` : `💬 <b>${esc(r.empresa || x.nombre || "+" + ph)}</b> respondió al seguimiento de ${x.tipo === "seg15" ? "15" : "8"} días`,
       lines:[`<b>Respondió</b> el ${esc(fechaHora(x.replyAt))}: “${esc(String(x.reply || "(mensaje sin texto)").slice(0, 400))}”${x.nResp > 1 ? ` <span class="muted">(${x.nResp} mensajes)</span>` : ""}`,
         `<span class="muted">Le mandamos el ${esc(fechaHora(x.sentAt))} (${esc(x.template)}): “${esc(String(x.content || "").slice(0, 220))}${String(x.content || "").length > 220 ? "…" : ""}”</span>`] });
   });
@@ -3892,6 +3991,8 @@ function todoTasks() {
   return tasks.filter(t => !t.soloCsv && !(todoDocs[t.key] && todoDocs[t.key].eliminada)).map(t => t.a && !t.a.wa ? { ...t, a:conTelefono(t.a, t.acc) } : t);
 }
 const TODO_TIPOS = {
+  bien:{ titulo:"Bienvenida enviada", instr:"Template de bienvenida que se mandó a una cuenta nueva desde el CSV del día." },
+  bienr:{ titulo:"Respondieron a la bienvenida", instr:"Clientes nuevos que contestaron el mensaje de bienvenida (template bienvenida_*) que se les mandó desde Kapso. Abre la conversación, contéstales y marca como hecha. La bienvenida se manda una sola vez: no tiene reintentos." },
   seg8r:{ titulo:"Respondieron al seguimiento de 8 días", instr:"Clientes que contestaron el template de seguimiento de 8 días que se les mandó desde Kapso. Abre la conversación, contéstales y marca como hecha." },
   seg15r:{ titulo:"Respondieron al seguimiento de 15 días", instr:"Clientes que contestaron el template de seguimiento (8 o 15 días) que se les mandó desde Kapso. Abre la conversación, contéstales y marca como hecha." },
   vambe:{ titulo:"Alertas de Vambe (#alertas-vambe)", instr:"Alertas que manda Vambe a Slack #alertas-vambe. Abre el chat con la burbuja morada, atiende al lead y marca como hecha. Si llega otra alerta del mismo lead, vuelve a salir." },
@@ -4110,7 +4211,7 @@ const ownerOf = t => {
 };
 // reestructura: tareas abiertas de Rodrigo asignadas desde el 18 de noviembre en Atención a cliente →
 // seguimientos y recordatorios se eliminan; factura, soporte y reintentos pasan a Berny. Las anteriores se quedan con Rodrigo.
-const TIPOS_ATENCION = new Set(["seg8", "seg10", "seg15", "seg8r", "seg15r", "rec", "fac_sol", "fac_emi", "fac_slack", "ticket", "reint"]);
+const TIPOS_ATENCION = new Set(["bien", "bienr", "seg8", "seg10", "seg15", "seg8r", "seg15r", "rec", "fac_sol", "fac_emi", "fac_slack", "ticket", "reint"]);
 let reestructuraHecha = false;
 async function reestructuraRodrigo() {
   if (reestructuraHecha || !db || !Object.keys(todoDocs).length) return;
@@ -4245,8 +4346,16 @@ const TODO_PERSISTE = new Set(["seg8", "seg10", "seg15", "cancel6"]);
 // Días de trabajo: tareas con mensajes a clientes solo de lunes a jueves (viernes, sábado y domingo → lunes).
 // El resto (soporte, revisar vacantes, pauta, emitir facturas) de lunes a viernes.
 const TIPOS_MSG = new Set(["pack0", "quejas", "seg8", "seg10", "seg15", "fac_sol", "upsell", "react", "pagofallo"]); // contrato sale de lunes a viernes (CSV de las 7 am)
-const esDiaMsg = f => { const w = new Date(f + "T12:00:00").getDay(); return w >= 1 && w <= 4; };
-const esDiaHab = f => { const w = new Date(f + "T12:00:00").getDay(); return w >= 1 && w <= 5; };
+// (3.8) días feriados: no se trabaja; lo de ese día se recorre al siguiente día hábil
+// 2026: 25 y 31 de diciembre · 2027: feriados oficiales (LFT art. 74) + 31 de diciembre
+const FERIADOS = new Set(["2026-12-25", "2026-12-31",
+  "2027-01-01", "2027-02-01", "2027-03-15", "2027-05-01", "2027-09-16", "2027-11-15", "2027-12-25", "2027-12-31"]);
+const esFeriado = f => FERIADOS.has(String(f).slice(0, 10));
+const esDiaMsg = f => { const w = new Date(f + "T12:00:00").getDay(); return w >= 1 && w <= 4 && !esFeriado(f); };
+const esDiaHab = f => { const w = new Date(f + "T12:00:00").getDay(); return w >= 1 && w <= 5 && !esFeriado(f); };
+// días que cubre el CSV de hoy: ayer y, si ayer no fue hábil (fin de semana o feriado), hacia atrás hasta el último día hábil (incluido)
+// ej. lunes → viernes, sábado y domingo · lunes 28 dic → jueves 24, viernes 25 (feriado), sábado 26 y domingo 27
+function diasCubiertos(hoy) { const out = []; let d = sumaDias(hoy, -1); for (let i = 0; i < 10; i++) { out.push(d); if (esDiaHab(d)) break; d = sumaDias(d, -1); } return out.sort(); }
 const siguienteDia = (f, ok) => { if (!f) return f; const x = new Date(f + "T12:00:00"); while (!ok(ymd(x))) x.setDate(x.getDate() + 1); return ymd(x); };
 const laboral = f => siguienteDia(f, esDiaHab);
 const laboralMsg = f => siguienteDia(f, esDiaMsg);
@@ -5000,10 +5109,11 @@ function renderTodo(mode = "hoy") {
     return new Set(filas.map(x => x.owner || "")).size;
   };
   // Seguimiento suma los WhatsApps de los CSV de hoy (8 + 15 días) más las respuestas; así Atención a cliente no sale en 0
-  const cuentaG = g => cuenta(g) + (g === "Seguimiento" && todoFilter !== "done" && mode !== "ayer" ? segCsvN("seg8") + segCsvN("seg15") : 0);
+  const bienPend = () => { const hoy = localToday(); if (!bienSnap || bienSnapDia !== hoy || !esDiaHab(hoy)) return 0; const pref = `bienenv:${hoy}:`; return new Set((bienSnap.bien || []).filter(x => x.telefono && (!TODO_FILTRO_PERSONAS.includes(todoFilter) || x.owner === todoFilter) && !todoDocs[pref + x.acc]).map(x => x.owner || "")).size; };
+  const cuentaG = g => cuenta(g) + (g === "Seguimiento" && todoFilter !== "done" && mode !== "ayer" ? segCsvN("seg8") + segCsvN("seg15") : 0) + (g === "Bienvenida" && todoFilter !== "done" && mode !== "ayer" ? bienPend() : 0);
   const selCol = OWNER_COLOR[todoFilter] || "gray";
   // Seguimiento siempre se ve (ahí están el CSV del día y "Ya envié el template"), aunque no haya respuestas
-  const visG = g => cuenta(g) || (g === "Seguimiento" && todoFilter !== "done" && todoFilter !== "Moy");
+  const visG = g => cuenta(g) || ((g === "Seguimiento" || g === "Bienvenida") && todoFilter !== "done" && todoFilter !== "Moy");
   const macrosVis = (porPersona ? TODO_MACROS.filter(m => m[1].some(visG)) : TODO_MACROS).filter(m => m[0] !== "Vambe" || todoFilter === "Moy").filter(m => m[0] !== "Otras" || m[1].some(g => cuentaG(g) > 0) || todoMacro === "Otras");
   if (macrosVis.length && !macrosVis.some(m => m[0] === todoMacro)) todoMacro = macrosVis[0][0];
   const mtabs = macrosVis.map(([m, gs]) => `<button aria-pressed="${todoMacro === m}" data-todomacro="${esc(m)}">${MACRO_PRIO[m] ? MACRO_PRIO[m] + ". " : ""}${esc(m)}<span class="n">${gs.reduce((x, g) => x + cuentaG(g), 0)}</span></button>`).join("");
@@ -5099,7 +5209,7 @@ function renderTodo(mode = "hoy") {
           ${sinDatos.length ? `<div class="small" style="flex-basis:100%"><span class="tag red">${sinDatos.length} sin nombre ni teléfono del candidato</span> <span class="muted">${esc(sinDatos.join(" · "))} — no van en el CSV (son de hace más de 60 días); si quieres contactarlos, escríbeles a mano</span></div>` : ""}
           ${dud.length ? `<div class="small" style="flex-basis:100%"><span class="tag orange">⚠️ ${dud.length} ${dud.length === 1 ? "nombre se ve mal capturado" : "nombres se ven mal capturados"}</span> <span class="muted">${esc(dud.join(" · "))} — corrígelo en el CSV antes de mandarlo</span></div>` : ""}</div>`; }).join("");
       return filasP ? `<div style="margin-top:10px">${filasP}<div class="small muted" style="margin-top:6px">Una fila por candidato: phone_number (el cliente), vacante, candidato y telefono_candidato. Al marcar “Ya envié el template” la lista se quita y aquí abajo te salen las respuestas al template.</div></div>` : "";
-    })() : ""}${subHtml}${todoGrupo === "Seguimiento" && mode === "hoy" ? (() => {
+    })() : ""}${subHtml}${todoGrupo === "Bienvenida" && mode === "hoy" && todoFilter !== "done" ? bienBloque() : ""}${todoGrupo === "Seguimiento" && mode === "hoy" ? (() => {
       // CSV del día: se arma una vez a las 7 am (lunes a viernes) con las vacantes que cumplen 8 / 15 días; respeta el filtro de persona
       cargarSegSnap();
       const hoy = localToday();
@@ -6987,6 +7097,9 @@ document.addEventListener("click", e => {
   if (t.closest("[data-sumstop]")) { if (bulkSum) bulkSum.stop = true; return; }
   if (t.closest("[data-undo]")) { const f = undoFn; undoFn = null; $("toast").classList.remove("on", "interactive"); if (f) f(); return; }
   const eb = t.closest("[data-end]"); if (eb) { endPauta(eb.dataset.end); return; }
+  if (t.closest("[data-biencsv]")) { descargarBienCsv(); return; }
+  if (t.closest("[data-bienenv]")) { marcarBienEnviado(false); return; }
+  if (t.closest("[data-bienenvundo]")) { marcarBienEnviado(true); return; }
   const pvis_ = t.closest("[data-pvista]"); if (pvis_) { pautaVista = pvis_.dataset.pvista; render(); return; }
   const ps = t.closest("[data-psort]"); if (ps) { if (ps.dataset.psort === "_end") return; const k = ps.dataset.psort; pautaSort = pautaSort.k === k ? { k, dir:pautaSort.dir === "asc" ? "desc" : "asc" } : { k, dir:k === "vacante" || k === "campana" ? "asc" : "desc" }; render(); return; }
   if (t.closest("input, textarea")) return;
