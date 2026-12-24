@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Growth 3.9 · ChambasAI</title>
+<title>Growth 4.0 · ChambasAI</title>
 <style>
 :root{
   --bg:#ffffff; --bg-soft:#f7f7f5; --hover:rgba(55,53,47,.04); --hover-strong:rgba(55,53,47,.08);
@@ -490,7 +490,7 @@ tr.dim td{opacity:.55}
 <body>
 <main class="page">
   <div class="head">
-    <h1 id="app-name">Growth 3.9</h1>
+    <h1 id="app-name">Growth 4.0</h1>
     <div class="sect" id="sect" role="tablist"></div>
     <div class="updated" id="updated">Cargando…</div>
   </div>
@@ -1100,9 +1100,207 @@ async function scanFacturasAll(full) {
   for (const [ph, doc] of writes) { try { if (doc) await db.collection("facturas").doc(ph).set(doc); else await db.collection("facturas").doc(ph).delete(); } catch (_) {} }
   await metaRef.set({ hasta:startedAt, v:2 }).catch(() => {});
 }
-const FACT_TABS = [["sin", "Sin factura solicitada"], ["solicito", "Solicitó factura"], ["datos", "Compartió sus datos"], ["emitida", "Factura emitida"], ["no_emitida", "No emitida"]];
+// ---------- (4.0) Facturas del bot (borradores de Gigstack): aprobar y timbrar desde Growth ----------
+// Todo pasa por /api/facturas (la llave de Gigstack y el token de Kapso viven solo en el servidor). La sección pide el PIN de Facturación.
+const KAPSO_PROJ = "afc325c8-2c2b-4fb1-8b77-c046b49f5505";
+const kapsoConvUrl = id => `https://app.kapso.ai/projects/${KAPSO_PROJ}/inbox?conversation_id=${encodeURIComponent(id)}`;
+const FORMA_PAGO = { "03":"Transferencia", "04":"Tarjeta de crédito", "28":"Tarjeta de débito", "01":"Efectivo / OXXO" };
+const APROB_DEF = ["Bernardo", "Aitana", "Ilan", "Rodrigo"];
+const NOMBRE_APRUEBA = { Berny:"Bernardo" };
+let facPin = (() => { try { return localStorage.getItem("crm_fac_pin") || ""; } catch (_) { return ""; } })();
+let facPinOk = false, facPinErr = "", facPinCheck = false;
+let facGig = { estado:"", rows:[], err:"", at:0, llave:true, token:true };
+let facGigCuentas = {}, facLog = { estado:"", rows:[], mes:"", err:"", at:0 }, facConfig = {};
+const facBusy = new Set(), facMsg = {}, facQuien = {};
+const facAprobadores = () => { const l = facConfig.aprobadores && Array.isArray(facConfig.aprobadores.lista) ? facConfig.aprobadores.lista.filter(Boolean) : []; return l.length ? l : APROB_DEF; };
+async function facApi(op, extra) {
+  const r = await fetch("/api/facturas", { method:"POST", headers:{ "Content-Type":"application/json" }, credentials:"same-origin", body:JSON.stringify({ op, pin:facPin, ...(extra || {}) }) });
+  let j = {}; try { j = await r.json(); } catch (_) {}
+  if (r.status === 401 || r.status === 429) { facPinOk = false; facPinErr = j.message || "PIN incorrecto"; if (r.status === 401) { facPin = ""; try { localStorage.removeItem("crm_fac_pin"); } catch (_) {} } render(); throw new Error(facPinErr); }
+  if (!r.ok) throw new Error(j.message || j.error || `Error ${r.status}`);
+  return j;
+}
+async function facDesbloquear(pin, silencioso) {
+  if (facPinCheck) return; facPinCheck = true; facPin = String(pin || "").trim(); facPinErr = "";
+  try {
+    const j = await facApi("check");
+    facPinOk = true; facGig.llave = j.llave; facGig.token = j.token;
+    try { localStorage.setItem("crm_fac_pin", facPin); } catch (_) {}
+    cargarFacGig(true); cargarFacLog(true);
+  } catch (e) { if (!silencioso && !facPinErr) facPinErr = String(e.message || e); }
+  facPinCheck = false; render();
+}
+const facPinForm = donde => `<div class="todo-group" style="max-width:420px;padding:18px 20px;margin-top:14px">
+  <div><b>🔒 ${esc(donde)}</b></div>
+  <div class="small muted" style="margin:4px 0 10px">Escribe el PIN de Facturación para abrir esta sección.</div>
+  <form data-facpinform style="display:flex;gap:8px;align-items:center"><input type="password" inputmode="numeric" autocomplete="off" data-facpin placeholder="PIN" style="width:120px;padding:7px 10px;border:1px solid var(--border,#e9e9e7);border-radius:8px">
+  <button class="btn-primary" type="submit" ${facPinCheck ? "disabled" : ""}>${facPinCheck ? "Revisando…" : "Abrir"}</button></form>
+  ${facPinErr ? `<div class="small" style="color:var(--red-text,#e03e3e);margin-top:8px">${esc(facPinErr)}</div>` : ""}</div>`;
+async function cargarFacGig(forzar) {
+  if (!facPinOk || facGig.estado === "loading") return;
+  if (!forzar && Date.now() - facGig.at < 120000) return;
+  facGig = { ...facGig, estado:"loading", at:Date.now() }; render();
+  try {
+    const j = await facApi("list");
+    facGig = { ...facGig, estado:"ok", rows:j.rows || [], err:"" };
+    await cuentasFacGig(facGig.rows);
+  } catch (e) { facGig = { ...facGig, estado:"error", err:String(e.message || e) }; }
+  render();
+}
+// cuenta de Chambas de cada borrador: por metadata.cuenta, por el correo de la factura y por el teléfono de WhatsApp
+async function cuentasFacGig(rows) {
+  const mails = new Set(), phs = new Set();
+  rows.forEach(x => { [x.cuenta, x.correo].forEach(m => { m = String(m || "").toLowerCase().trim(); if (/@/.test(m) && !(("m:" + m) in facGigCuentas)) mails.add(m); });
+    const p = normPh(x.telefono); if (p && !(("t:" + p) in facGigCuentas)) phs.add(p); });
+  if (!mails.size && !phs.size) return;
+  const q_ = s => `'${String(s).replace(/'/g, "''")}'`;
+  const conds = [mails.size ? `lower(u.email) IN (${[...mails].map(q_).join(",")})` : "", phs.size ? `(COALESCE(u.lada,'') || COALESCE(u.phone,'')) IN (${[...phs].map(q_).join(",")})` : ""].filter(Boolean).join(" OR ");
+  try {
+    const res = await mcp.callTool(SERVER, "execute_read_query", { query:`SELECT lower(u.email) email, COALESCE(u.lada,'') || COALESCE(u.phone,'') ph, COALESCE(u."adminId", u.id)::text acc FROM "user" u WHERE u.deleted_at IS NULL AND (${conds})`, max_rows:500 });
+    let rs = res && res.payload; if (typeof rs === "string") { try { rs = JSON.parse(rs); } catch (_) {} } if (!Array.isArray(rs)) rs = [];
+    const n = { ...facGigCuentas }; mails.forEach(m => { n["m:" + m] = null; }); phs.forEach(p => { n["t:" + p] = null; });
+    rs.forEach(r => { if (r.email && mails.has(r.email)) n["m:" + r.email] = r.acc; const p = normPh(r.ph); if (p && phs.has(p) && !n["t:" + p]) n["t:" + p] = r.acc; });
+    facGigCuentas = n;
+  } catch (_) {}
+}
+function accDeBorrador(x) {
+  const keys = [x.cuenta, x.correo].map(m => "m:" + String(m || "").toLowerCase().trim()).concat(normPh(x.telefono) ? ["t:" + normPh(x.telefono)] : []);
+  for (const k of keys) { const v = facGigCuentas[k]; if (v) { const r = raw.find(y => y.acc === v); if (r) return v; } }
+  // si hay varias opciones, gana la que tiene ejecutivo asignado
+  for (const k of keys) { const v = facGigCuentas[k]; if (v && ejecDeCuenta(v)) return v; }
+  for (const k of keys) { if (facGigCuentas[k]) return facGigCuentas[k]; }
+  return null;
+}
+const facResuelto = x => [x.cuenta, x.correo].every(m => !/@/.test(String(m || "")) || ("m:" + String(m).toLowerCase().trim()) in facGigCuentas) && (!normPh(x.telefono) || ("t:" + normPh(x.telefono)) in facGigCuentas);
+function tareasFacGig() {
+  if (!facPinOk || facGig.estado === "" ) return [];
+  return facGig.rows.map(x => {
+    const acc = accDeBorrador(x), ph = normPh(x.telefono);
+    const e = acc ? ejecDeCuenta(acc) : null;
+    // sin ejecutivo asignado = la cuenta no ha publicado (o no se encontró): a revisión con Rodrigo
+    const owner = e && EJECUTIVOS.includes(e) ? e : (facResuelto(x) && accOwnerListo ? "Rodrigo" : null);
+    const dia = x.creado ? new Date(x.creado).toLocaleString("sv-SE", { timeZone:"America/Mexico_City" }).slice(0, 10) : localToday();
+    return { key:`facgig:${x.id}`, acc:acc || (ph ? "tel:" + ph : "facgig:" + x.id), grupo:"Factura", tipo:"fac_gig", gig:x, gigOwner:owner, revision:owner === "Rodrigo", asig:dia,
+      peso:-(x.creado || 0), a:{ empresa:x.nombre || x.correo, email:x.correo, tel:ph ? "+" + ph : "", wa:ph },
+      head:`Timbrar factura de <b>${esc(x.nombre || x.correo || "Sin nombre")}</b>${x.rfc ? ` · RFC <b>${esc(x.rfc)}</b>` : ""}` };
+  });
+}
+function facGigBloque(t) {
+  const x = t.gig, id = x.id, busy = facBusy.has(id);
+  const def = facQuien[id] || NOMBRE_APRUEBA[t.owner] || t.owner || "";
+  const lista = facAprobadores(); const opts = (def && !lista.includes(def) ? [def, ...lista] : lista);
+  const fila = (k, v) => `<div class="v-mail"><span class="muted">${k}:</span> ${v}</div>`;
+  const msg = facMsg[id];
+  return `<div style="margin-top:6px">
+    ${fila("Borrador", esc(x.creado ? fmtDate(new Date(x.creado).toLocaleString("sv-SE", { timeZone:"America/Mexico_City" }).slice(0, 10)) : "—") + (x.folio_bot ? ` · ${esc(x.folio_bot)}` : "") + (x.livemode ? "" : ' <span class="tag yellow">modo pruebas</span>'))}
+    ${fila("Factura a", `${esc(x.correo || "—")}`)}
+    ${fila("Cuenta de Chambas", x.cuenta ? esc(x.cuenta) : '<span class="muted">—</span>')}
+    ${fila("Monto", `<b>${esc(money(x.total))}</b> MXN (IVA incluido) · ${esc(FORMA_PAGO[x.forma] || (x.forma ? "Forma " + x.forma : "—"))}${x.fecha_pago ? ` · pago del ${esc(x.fecha_pago)}` : ""}`)}
+    ${fila("Conversación", x.conversacion ? `<a href="${esc(kapsoConvUrl(x.conversacion))}" target="_blank" rel="noopener">Abrir en Kapso ↗</a>` : '<span class="muted">—</span>')}
+    ${t.revision ? `<div class="small" style="margin-top:4px"><span class="tag orange">A revisión</span> <span class="muted">no encontré ejecutivo para esta cuenta (no ha publicado o no se encontró la cuenta)</span></div>` : ""}
+    ${x.error ? `<div class="small" style="margin-top:6px;color:var(--red-text,#e03e3e)">⚠️ Gigstack no la timbró: ${esc(x.error.error || x.error)} <span class="muted">(${esc(x.error.quien || "")}${x.error.at ? ", " + esc(fechaHora(x.error.at)) : ""})</span> — corrígelo con el cliente; si los datos están mal, usa “No emitir”.</div>` : ""}
+    ${msg ? `<div class="small" style="margin-top:6px;color:${msg.ok ? "var(--green-text,#0f7b6c)" : "var(--red-text,#e03e3e)"}">${esc(msg.txt)}</div>` : ""}
+    <div class="pp-actions" style="margin-top:8px;align-items:center;flex-wrap:wrap">
+      <label class="small muted">Aprueba <select data-facquien="${esc(id)}" ${busy ? "disabled" : ""} style="margin-left:4px;padding:4px 6px;border-radius:6px">${opts.map(n => `<option ${n === def ? "selected" : ""}>${esc(n)}</option>`).join("")}${def ? "" : '<option value="" selected>Elige…</option>'}</select></label>
+      <button class="end-btn" data-facpdf="${esc(id)}" ${busy ? "disabled" : ""}>Ver PDF</button>
+      <button class="btn-primary" data-factimbrar="${esc(t.key)}" ${busy || !def ? "disabled" : ""}>${busy ? "Procesando…" : "Timbrar"}</button>
+      <button class="end-btn" data-facnoemitir="${esc(t.key)}" ${busy || !def ? "disabled" : ""}>No emitir</button>
+    </div></div>`;
+}
+async function facMarcarTodo(t, cierre) {
+  const prev = todoDocs[t.key] || {};
+  const doc = { ...prev, tipo:"fac_gig", grupo:"Factura", acc:t.acc, owner:prev.owner || t.owner || null, creada:prev.creada || creadaDe(prev) || hoyMx(), done:true, doneAt:hoyMx(), doneBy:myId || null, doneOwner:t.owner || null, cierre };
+  todoDocs = { ...todoDocs, [t.key]:doc };
+  try { await db.collection("todo").doc(t.key).set(doc); } catch (_) {}
+}
+async function facTimbrar(t) {
+  const x = t.gig, id = x.id, quien = facQuien[id] || NOMBRE_APRUEBA[t.owner] || t.owner;
+  if (!quien || facBusy.has(id)) return;
+  if (!confirm(`Vas a timbrar la factura de ${money(x.total)} a ${x.rfc || x.nombre}. Esto no se puede deshacer.`)) return;
+  facBusy.add(id); delete facMsg[id]; render();
+  try {
+    const j = await facApi("stamp", { id, quien });
+    if (j.ok) {
+      const r = j.reg;
+      await facMarcarTodo(t, `timbrada por ${quien} · folio ${r.serie || ""}${r.folio} · UUID ${r.uuid}`);
+      facGig = { ...facGig, rows:facGig.rows.filter(y => y.id !== id) };
+      toast(`Timbrada: folio ${r.serie || ""}${r.folio} · ${String(r.uuid).slice(0, 8)}…${r.aviso && !r.aviso.ok ? " · ⚠️ falló el aviso a Kapso (reintenta en Facturas › Emitidas)" : ""}`);
+      cargarFacLog(true);
+    } else {
+      facMsg[id] = { ok:false, txt:j.error || "No se pudo timbrar" };
+      if (j.yaNo) cargarFacGig(true);
+      else if (!j.ocupado) facGig = { ...facGig, rows:facGig.rows.map(y => y.id === id ? { ...y, error:{ error:j.error, quien, at:new Date().toISOString() } } : y) };
+    }
+  } catch (e) { facMsg[id] = { ok:false, txt:String(e.message || e) }; }
+  facBusy.delete(id); render();
+}
+async function facNoEmitir(t) {
+  const x = t.gig, id = x.id, quien = facQuien[id] || NOMBRE_APRUEBA[t.owner] || t.owner;
+  if (!quien || facBusy.has(id)) return;
+  const motivo = (prompt(`¿Por qué no se emite la factura de ${x.nombre || x.rfc} (${money(x.total)})? Kapso le avisa al cliente y abre el ticket Factura con este motivo.`) || "").trim();
+  if (!motivo) return;
+  if (!confirm(`No emitir la factura de ${money(x.total)} a ${x.rfc || x.nombre}.\nMotivo: ${motivo}\n\nSe borra el borrador en Gigstack. ¿Continuar?`)) return;
+  facBusy.add(id); delete facMsg[id]; render();
+  try {
+    const j = await facApi("reject", { id, quien, motivo });
+    if (j.ok) {
+      await facMarcarTodo(t, `no emitida (${quien}): ${motivo}`);
+      facGig = { ...facGig, rows:facGig.rows.filter(y => y.id !== id) };
+      toast("Listo: no emitida · Kapso ya le avisó al cliente"); cargarFacLog(true);
+    } else { facMsg[id] = { ok:false, txt:j.error || "No se pudo" }; if (j.yaNo) cargarFacGig(true); }
+  } catch (e) { facMsg[id] = { ok:false, txt:String(e.message || e) }; }
+  facBusy.delete(id); render();
+}
+async function facVerPdf(id) {
+  const w = window.open("", "_blank"); if (w) w.document.write("<p style='font-family:sans-serif'>Generando vista previa…</p>");
+  try {
+    const j = await facApi("preview", { id });
+    if (!j.ok || !j.pdf) throw new Error(j.error || "Gigstack no regresó el PDF");
+    const bin = atob(j.pdf), arr = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([arr], { type:"application/pdf" }));
+    if (w) w.location.href = url; else window.open(url, "_blank");
+  } catch (e) { if (w) w.close(); toast("No se pudo abrir el PDF: " + (e.message || e)); }
+}
+async function cargarFacLog(forzar) {
+  if (!facPinOk || facLog.estado === "loading") return;
+  if (!forzar && Date.now() - facLog.at < 300000) return;
+  facLog = { ...facLog, estado:"loading", at:Date.now() }; render();
+  try { const j = await facApi("log"); facLog = { estado:"ok", rows:j.rows || [], mes:j.mes, err:"", at:Date.now() }; }
+  catch (e) { facLog = { ...facLog, estado:"error", err:String(e.message || e) }; }
+  render();
+}
+async function facReintentarAviso(id) {
+  try { const j = await facApi("aviso", { id }); toast(j.ok ? "Aviso a Kapso enviado" : "Volvió a fallar: " + (j.error || "")); cargarFacLog(true); }
+  catch (e) { toast(String(e.message || e)); }
+}
+function renderFacGigLog(cual) {
+  if (!facPinOk) { if (facPin && !facPinErr) setTimeout(() => facDesbloquear(facPin, true), 0); return facPinForm(cual === "gig_emit" ? "Emitidas del bot" : "No emitidas del bot"); }
+  cargarFacLog(false);
+  const rows = facLog.rows.filter(r => r.estado === (cual === "gig_emit" ? "emitida" : "no_emitida")).sort((a, b) => String(b.aprobado_en || b.rechazado_en).localeCompare(String(a.aprobado_en || a.rechazado_en)));
+  const nota = facLog.estado === "loading" && !facLog.rows.length ? `<div class="note">Leyendo Gigstack…</div>` : facLog.estado === "error" ? `<div class="note">No se pudo leer: ${esc(facLog.err)} · <button class="linkbtn" data-faclog>Reintentar</button></div>` : "";
+  const head = cual === "gig_emit" ? ["Cliente", "Monto", "Aprobó", "Cuándo", "Folio · folio fiscal", "Aviso a Kapso"] : ["Cliente", "Monto", "Rechazó", "Cuándo", "Motivo", "Aviso a Kapso"];
+  const body = rows.map(r => `<tr><td><b>${esc(r.nombre || "—")}</b><div class="vs" style="text-align:left">${esc(r.rfc || "")}${r.correo ? " · " + esc(r.correo) : ""}${r.cuenta && r.cuenta !== r.correo ? `<br>cuenta ${esc(r.cuenta)}` : ""}</div></td>
+    <td class="num">${esc(money(r.total))}</td><td>${esc(r.aprobado_por || r.rechazado_por || (r.fueraDeGrowth ? "en Gigstack" : "—"))}${r.livemode === false ? ' <span class="tag yellow">pruebas</span>' : ""}</td>
+    <td>${esc(fechaHora(r.aprobado_en || r.rechazado_en))}</td>
+    <td>${cual === "gig_emit" ? `${esc((r.serie || "") + (r.folio ?? ""))}<div class="vs" style="text-align:left">${esc(r.uuid || "")}</div>` : `<span class="small">${esc(r.motivo_no_emitir || "")}</span>`}</td>
+    <td>${r.fueraDeGrowth ? '<span class="muted small">timbrada fuera de Growth</span>' : r.aviso && r.aviso.ok ? '<span class="tag green">✓ enviado</span>' : `<span class="tag red">falló</span>${r.aviso && r.aviso.error ? `<div class="vs" style="text-align:left">${esc(r.aviso.error)}</div>` : ""}${cual === "gig_emit" ? ` <button class="end-btn" data-facaviso="${esc(r.id)}">Reintentar aviso</button>` : ""}`}</td></tr>`);
+  return `${nota}${rows.length ? `<div class="tablewrap"><table><thead><tr>${head.map(h => `<th><button>${h}</button></th>`).join("")}</tr></thead><tbody>${body.join("")}</tbody></table></div>` : facLog.estado === "ok" ? `<div class="state"><b>Nada este mes todavía</b></div>` : ""}
+    <div class="foot">${rows.length} este mes${facLog.mes ? ` (${esc(facLog.mes)})` : ""} · <button class="linkbtn" data-faclog>Actualizar</button></div>`;
+}
+function facGigEstado() {
+  const st = facGig.estado === "loading" ? "Leyendo borradores de Gigstack…" : facGig.estado === "error" ? `<span style="color:var(--red-text,#e03e3e)">No se pudieron leer los borradores: ${esc(facGig.err)}</span>` : facGig.estado === "ok" ? `${facGig.rows.length} ${facGig.rows.length === 1 ? "borrador" : "borradores"} del bot en Gigstack${facGig.at ? " · leído " + esc(fechaHora(new Date(facGig.at).toISOString())) : ""}` : "";
+  const falta = [!facGig.llave ? "GIGSTACK_API_KEY" : "", !facGig.token ? "GROWTH_TOKEN" : ""].filter(Boolean);
+  return `<div class="small muted" style="margin-top:8px">🧾 ${st} · <button class="linkbtn" data-facreload>Actualizar</button>${falta.length ? ` · <span class="tag red">Falta en Vercel: ${esc(falta.join(", "))}</span>` : ""}</div>`;
+}
+function facAprobEditor() {
+  return `<details class="small" style="margin-top:10px"><summary class="muted">Editar lista de quién aprueba</summary>
+    <div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"><input data-facaproblista value="${esc(facAprobadores().join(", "))}" style="min-width:280px;padding:6px 8px;border:1px solid var(--border,#e9e9e7);border-radius:8px">
+    <button class="end-btn" data-facaprobsave ${db ? "" : "disabled"}>Guardar</button><span class="muted">separados por coma</span></div></details>`;
+}
+const FACT_TABS = [["sin", "Sin factura solicitada"], ["solicito", "Solicitó factura"], ["datos", "Compartió sus datos"], ["emitida", "Factura emitida"], ["no_emitida", "No emitida"], ["gig_emit", "Emitidas · bot"], ["gig_no", "No emitidas · bot"]];
 const fFecha = iso => iso ? fmtDate(mxDate(iso)) : "—";
 function renderFacturas() {
+  if (String(factStage).startsWith("gig_")) return renderFacGigLog(factStage);
   if (riskState !== "ok" && !riskRows.length) return skeleton();
   const list = factItems().filter(x => x.etapa === factStage).sort((a, b) => factStage === "sin" ? a.nombre.localeCompare(b.nombre, "es") : String(b.d?.[factStage === "emitida" ? "emitida_at" : "req_last"] || "").localeCompare(String(a.d?.[factStage === "emitida" ? "emitida_at" : "req_last"] || "")));
   const cli = x => `<td><div class="kcell" style="align-items:flex-start;white-space:normal"><span class="btnstack">${x.wa ? `<a class="wa-btn" href="https://wa.me/${esc(x.wa)}" target="_blank" rel="noopener" title="Escribirle por WhatsApp">${WA_ICON}</a>` : ""}${kapsoBtn(x.wa)}</span><div><div class="v-name">${esc(x.nombre)}</div><div class="v-mail">${esc(x.email)}${x.tel ? (x.email ? " · " : "") + esc(x.tel) : ""}</div>${(x.cuentas || []).length > 1 ? `<div class="vs" style="text-align:left;color:var(--orange-text)">Mismo WhatsApp en ${x.cuentas.length} cuentas: ${esc(x.cuentas.join(", "))} · es una sola solicitud</div>` : ""}${x.vacs == null ? '<div class="v-mail">Sin vacantes activas o cuenta no identificada</div>' : ""}</div></div></td>`;
@@ -3591,7 +3789,7 @@ function todoTasks() {
     if (false && x.etapa === "solicito") tasks.push({ key:`fac:sol:${x.key}:${String(ped).slice(0, 10)}`, acc:x.key, grupo:"Factura", tipo:"fac_sol", a, facWa:x.wa, peso:-Number(String(ped).replace(/\D/g, "").slice(0, 12) || 0),
       lines:[`Pidió factura el ${esc(fFecha(ped))}${d.texto ? ` · “${esc(d.texto.slice(0, 120))}”` : ""}`, kapsoLine(x.wa, String(ped).slice(0, 10))],
       msg:o => `Hola, soy ${o} de Chambas 👋 Recibimos tu solicitud de factura. Para emitirla, ¿me compartes tu Constancia de Situación Fiscal en PDF? Si no la tienes a la mano, también me sirve tu RFC, razón social, código postal, régimen fiscal y el correo al que te la enviamos.` });
-    if (x.etapa === "datos") tasks.push({ key:`fac:emi:${x.key}:${String(d.datos_last || d.datos_at || ped).slice(0, 10)}`, acc:x.key, grupo:"Factura", tipo:"fac_emi", a, peso:-Number(String(d.datos_last || ped).replace(/\D/g, "").slice(0, 12) || 0), facWa:x.wa,
+    if (false && x.etapa === "datos") tasks.push({ key:`fac:emi:${x.key}:${String(d.datos_last || d.datos_at || ped).slice(0, 10)}`, acc:x.key, grupo:"Factura", tipo:"fac_emi", a, peso:-Number(String(d.datos_last || ped).replace(/\D/g, "").slice(0, 12) || 0), facWa:x.wa,
       lines:[`Compartió sus datos el ${esc(fFecha(d.datos_last || d.datos_at))} · ${d.rfc ? `RFC <b>${esc(d.rfc)}</b>` : "RFC no detectado"}${d.adjunto ? ` · <a href="${esc(d.adjunto)}" target="_blank" rel="noopener">Ver constancia</a>` : ""}`,
         ...((x.cuentas || []).length > 1 ? [`<span style="color:var(--orange-text)">Mismo WhatsApp en ${x.cuentas.length} cuentas (${esc(x.cuentas.join(", "))}): es una sola solicitud — revisa si va una factura o una por cuenta</span>`] : []),
         ...(d.enviada_at && (!d.req_last || d.enviada_at > d.req_last) ? [`<span style="color:var(--orange-text)">Kapso dice que ya la envió (${esc(fFecha(d.enviada_at))}) — confirma y márcala como emitida</span>`] : []),
@@ -3859,12 +4057,15 @@ function todoTasks() {
     const empresa = t.slkEmpresa || t.a.empresa || "+" + ph;
     t.head = `Atender ticket de <b>${esc(empresa)}</b>${waName && waName.toLowerCase() !== String(empresa).toLowerCase() ? ` · <span class="muted">WhatsApp:</span> ${esc(waName)}` : ""}${t.motivoTxt ? ` · ${esc(t.motivoTxt)}` : ""}`;
   });
-  const facTels = new Set(tasks.filter(t => t.tipo === "fac_emi").map(t => normPh(t.facWa || t.a.wa)).filter(Boolean));
+  // (4.0) facturas del bot: un borrador de Gigstack = una tarea (reemplaza a “Emitir factura”); los tickets de factura de Slack siguen como respaldo
+  const gigT = tareasFacGig(); tasks.push(...gigT);
+  const gigFolios = new Set(gigT.map(t => String(t.gig.folio_bot || "").toUpperCase()).filter(Boolean));
+  const facTels = new Set(tasks.filter(t => t.tipo === "fac_emi" || t.tipo === "fac_gig").map(t => normPh(t.facWa || t.a.wa)).filter(Boolean));
   // cruce con la sección Facturas: si ese WhatsApp o correo ya tiene su solicitud ahí (con datos, emitida o no emitida después del aviso), no se duplica
   const facPorMail = {}; Object.entries(facturas).forEach(([fph, fd]) => (fd.emails || []).forEach(e => { facPorMail[String(e).toLowerCase()] = fph; }));
   slkFac.filter(x => x.at >= limSlk).forEach(x => {
     const ph = normPh(x.num);
-    if (facTels.has(ph)) return;
+    if (facTels.has(ph) || (x.folio && gigFolios.has(String(x.folio).toUpperCase()))) return;
     const fph = facturas[ph] ? ph : facPorMail[String(x.email || "").toLowerCase()];
     const fd = fph && facturas[fph];
     if (fd) {
@@ -4003,6 +4204,7 @@ const TODO_TIPOS = {
   vambe:{ titulo:"Alertas de Vambe (#alertas-vambe)", instr:"Alertas que manda Vambe a Slack #alertas-vambe. Abre el chat con la burbuja morada, atiende al lead y marca como hecha. Si llega otra alerta del mismo lead, vuelve a salir." },
   fac_slack:{ titulo:"Clientes que necesitan su factura (#tickets-soporte)", instr:"Avisos del Agente de Soporte en Slack #tickets-soporte: el cliente pidió su factura o tiene un problema con ella. Revisar el contexto, emitir o corregir la factura (si hay liga de aprobación, revisarla ahí), contestarle en Kapso y marcar como hecha." },
   fac_sol:{ titulo:"Pidieron factura y faltan sus datos", instr:"Pedirles su Constancia de Situación Fiscal (o RFC, razón social, código postal, régimen y correo). Cuando la manden, la tarea pasa sola a “Emitir factura”." },
+  fac_gig:{ titulo:"Facturas por aprobar", instr:"Borradores que armó el bot de soporte en Gigstack. Revisa el PDF, confirma quién aprueba (viene el ejecutivo de la cuenta) y pica “Timbrar”: se timbra, se manda al correo del cliente y Kapso le avisa por WhatsApp. Si los datos están mal o no procede, pica “No emitir” con el motivo: Kapso le avisa al cliente y abre el ticket Factura." },
   fac_emi:{ titulo:"Emitir factura", instr:"Ya mandaron sus datos fiscales: emitir la factura y enviarla. Al terminar, pica “Marcar emitida”. Si al final no se va a emitir, pica “Marcar no emitida”. Las dos se actualizan también en la sección Facturas." },
   ticket:{ titulo:"Tickets de soporte sin resolver", instr:"Salen de los avisos de “asistencia humana” en Slack #tickets-soporte y de lo que detecta Claude en Kapso (sin duplicar la misma conversación). Tickets donde el cliente pidió hablar con una persona, quiere cancelar o quiere comprar más, y que siguen sin resolverse. Contestar en Kapso y marcar como hecha cuando quede resuelto." },
   react:{ titulo:"Clientes sin publicar en más de 3 meses", instr:"Clientes que llevan más de 3 meses sin publicar, no tienen vacantes activas ni plan, y no tienen quejas en Kapso. Escribirles para saber si tienen una nueva vacante que cubrir. El botón de WhatsApp abre con el mensaje escrito." },
@@ -4196,9 +4398,10 @@ const ejecCuentaEn = (acc, f) => {
 const ejecDeCuenta = acc => ejecCuentaEn(acc, localToday());
 // tareas nuevas nunca van con Rodrigo: antes del 3 dic van con Berny; desde el 3, con Aitana
 const reemplazoNuevo = o => o !== "Rodrigo" ? o : localToday() < F_AITANA ? "Berny" : "Aitana";
-const TIPOS_FACTURA = new Set(["fac_sol", "fac_emi", "fac_slack"]);
+const TIPOS_FACTURA = new Set(["fac_sol", "fac_emi", "fac_slack", "fac_gig"]);
 const ownerOf = t => {
   const d = t.d;
+  if (t.tipo === "fac_gig") return t.gigOwner || null; // (4.0) borradores de factura: ejecutivo de la cuenta; sin ejecutivo → Rodrigo (a revisión)
   if (t.manual) return t.fixedOwner; // tareas asignadas a mano en #tareas: siempre con quien se asignó
   // Ilan salió de Growth: cualquier tarea que tuviera, o que estuviera apartada para él sin asignar, pasa a Aitana
   if (d && ((d.owner === "Ilan" && (creadaDe(d) || "") < F_V34) || (!d.owner && d.sinAsignar))) return "Aitana";
@@ -5142,7 +5345,7 @@ function renderTodo(mode = "hoy") {
     const a = t.a, d = t.d, isDone = d && d.done;
     return `<div class="todo-item${isDone ? " done" : ""}">
       ${(() => { const cid = segConvId(t); return cid ? (segK[cid] ? `<button class="plus-btn on" data-segplus="${esc(t.key)}" title="Ver en la pestaña Seguimiento">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="${esc(t.key)}" title="Dar seguimiento a esta conversación en la pestaña Seguimiento">+ Seguir</button>`) : ""; })()}
-      ${t.tipo === "pdec" || t.tipo === "rec" ? "" : `<label class="todo-check"><input type="checkbox" data-todochk="${esc(t.key)}" ${isDone ? "checked" : ""} ${d && db ? "" : "disabled"} aria-label="Marcar como hecha"></label>${!isDone && d && db ? `<button class="todo-omit" data-todoomit="${esc(t.key)}" title="No se hizo, a propósito: se quita de pendientes" aria-label="No se hizo (intencional)">❌</button>` : ""}`}
+      ${t.tipo === "pdec" || t.tipo === "rec" || (t.tipo === "fac_gig" && !isDone) ? "" : `<label class="todo-check"><input type="checkbox" data-todochk="${esc(t.key)}" ${isDone ? "checked" : ""} ${d && db ? "" : "disabled"} aria-label="Marcar como hecha"></label>${!isDone && d && db ? `<button class="todo-omit" data-todoomit="${esc(t.key)}" title="No se hizo, a propósito: se quita de pendientes" aria-label="No se hizo (intencional)">❌</button>` : ""}`}
       <span class="tl-btns">${t.tipo === "vambe" ? `<a class="vb-btn" href="${esc(t.vambe || VAMBE_APP)}" target="_blank" rel="noopener" title="${t.vambe ? "Abrir el chat en Vambe" : "Abrir Vambe (la alerta no trae liga directa al chat)"}">${VB_ICON}</a>` : ""}${a.wa ? `<a class="wa-btn" href="https://wa.me/${esc(a.wa)}${t.msg ? "?text=" + encodeURIComponent(t.msg(t.owner || "tu ejecutivo")) : ""}" target="_blank" rel="noopener" title="${t.msg ? "Abrir WhatsApp con el mensaje escrito" : "Escribirle por WhatsApp"}">${WA_ICON}</a>` : ""}${kapsoBtn(a.wa)}</span>
       <div class="todo-body">
         <div>${t.head || `Contactar a <b>${esc(a.empresa || a.email)}</b>`}${isDone && d.omitida ? ` <span class="tag red">❌ No se hizo (intencional)</span>` : ""}</div>
@@ -5152,6 +5355,7 @@ function renderTodo(mode = "hoy") {
         ${mode === "atr" && (!d || creadaDe(d) >= hoyD || (t.diaR || diaTarea(t)) >= hoyD) ? `<div class="small" style="margin-top:3px"><span class="tag blue">De hoy</span></div>` : mode === "atr" && d ? (() => { const n = diasHabilesTipo(t.tipo, creadaDe(d), hoyD); return `<div class="small" style="margin-top:3px"><span class="tag ${n >= 3 ? "red" : "orange"}">Pendiente desde ${esc(fmtShort(creadaDe(d)))} · ${n} ${n === 1 ? "día" : "días"} de atraso</span>${t.huerfana ? ' <span class="muted">· ya pasó su ventana, pero sigue sin marcarse</span>' : ""}</div>`; })() : ""}
         ${t.tipo === "pdec" && !isDone ? `<div class="pp-actions" style="margin-top:8px"><button class="btn-primary" data-pdec="si" data-key="${esc(t.key)}">La quiero pautar</button><button class="end-btn" data-pdec="no" data-key="${esc(t.key)}">No la quiero pautar</button></div>` : ""}
         ${t.tipo === "rec" && !isDone ? `<div class="pp-actions" style="margin-top:8px"><button class="btn-primary" data-comresp="mismo" data-cid="${esc(t.contactoId)}">Sí, el mismo día</button><button class="end-btn" data-comresp="despues" data-cid="${esc(t.contactoId)}">Sí, después</button><button class="end-btn" data-comresp="no" data-cid="${esc(t.contactoId)}">No contestó</button></div>` : ""}
+        ${t.tipo === "fac_gig" && !isDone && t.gig ? facGigBloque(t) : ""}
         ${(t.tipo === "fac_emi" || t.tipo === "fac_sol") && !isDone ? `<div class="pp-actions" style="margin-top:8px">${t.tipo === "fac_emi" ? `<button class="btn-primary" data-facemit="${esc(t.key)}">Marcar emitida</button>` : ""}<button class="end-btn" data-facnoemit="${esc(t.key)}" title="Se solicitó pero no se va a emitir">Marcar no emitida</button></div>` : ""}
         ${t.tipo === "pdec" && isDone ? `<div class="vs" style="text-align:left">${d.decision === "si" ? "Pedida para pautar" : "Decidió no pautarla"}</div>` : ""}
         ${t.msg && !isDone ? `<details class="todo-msg"><summary>Ver mensaje sugerido</summary><div>${esc(t.msg(t.owner || "tu ejecutivo"))}</div><button class="linkbtn small" data-copymsg="${esc(t.key)}">Copiar</button></details>` : ""}
@@ -5161,15 +5365,21 @@ function renderTodo(mode = "hoy") {
       ${t.fixedOwner ? `<span class="tag ${OWNER_COLOR[t.owner] || "gray"}" title="Esta tarea siempre la atiende ${esc(t.owner)}">${esc(t.owner)}</span>${ejecDeCuenta(t.acc) && ejecDeCuenta(t.acc) !== t.owner ? `<div class="vs" style="text-align:right;white-space:nowrap" title="Ejecutivo de la cuenta en soporte">soporte: ${tag(ejecDeCuenta(t.acc), OWNER_COLOR[ejecDeCuenta(t.acc)] || "gray")}</div>` : ""}` : t.owner ? `<button class="tag ${OWNER_COLOR[t.owner] || "gray"}" data-todoreasig="${esc(t.key)}" data-todoacc="${esc(t.acc || "")}" title="Clic para pasar la cuenta (con todas sus tareas) al otro ejecutivo">${esc(t.owner)}</button>` : '<span class="muted small">asignando…</span>'}
     </div>`;
   };
-  const html = Object.entries(groups).map(([g, tipos]) => `<div class="todo-group">${Object.entries(tipos).map(([tp, arr]) => `<div class="todo-type"><div class="todo-type-h"><b>${esc(TODO_TIPOS[tp].titulo)}</b> <span class="muted">· ${arr.length}</span></div><div class="todo-instr">${esc(TODO_TIPOS[tp].instr)}${(tp === "ticket" || tp === "fac_slack") && slkTkState === "error" ? `<div class="small zero" style="margin-top:4px">No se pudo leer Slack #tickets-soporte: ${esc(slkTkErr)}</div>` : ""}</div>${arr.map(item).join("")}</div>`).join("")}</div>`).join("");
+  const html = Object.entries(groups).map(([g, tipos]) => `<div class="todo-group">${Object.entries(tipos).map(([tp, arr]) => `<div class="todo-type"><div class="todo-type-h"><b>${esc(TODO_TIPOS[tp].titulo)}</b> <span class="muted">· ${arr.length}</span></div><div class="todo-instr">${esc(TODO_TIPOS[tp].instr)}${tp === "fac_gig" ? facAprobEditor() : ""}${(tp === "ticket" || tp === "fac_slack") && slkTkState === "error" ? `<div class="small zero" style="margin-top:4px">No se pudo leer Slack #tickets-soporte: ${esc(slkTkErr)}</div>` : ""}</div>${arr.map(item).join("")}</div>`).join("")}</div>`).join("");
   const resumenAtr = mode === "atr" ? `<div class="atr-sum">${TODO_FILTRO_PERSONAS.map(o => { const mine = open.filter(t => t.owner === o); const nMine = nTareas(mine); if (!mine.length) return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <span class="good">al día ✓</span></div>`; const atr = mine.filter(t => t.d && creadaDe(t.d) && creadaDe(t.d) < hoyD && (t.diaR || diaTarea(t)) < hoyD); const nAt = nTareas(atr); const n = Math.max(0, ...atr.map(t => diasHabilesTipo(t.tipo, creadaDe(t.d), hoyD))); return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <b class="${nMine >= 10 ? "zero" : "low"}">${nMine}</b> ${nMine === 1 ? "pendiente" : "pendientes"} <span class="muted small">· ${nMine - nAt} de hoy · ${nAt} ${nAt === 1 ? "atrasada" : "atrasadas"}${nAt ? ` · la más vieja de hace ${n} ${n === 1 ? "día" : "días"}` : ""}</span></div>`; }).join("")}</div>` : "";
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
+  // (4.0) Facturación pide PIN para abrirse
+  if (todoMacro === "Facturación" && !(todoFilter === "Rodrigo" && mode === "hoy")) {
+    if (!facPinOk) { if (facPin && !facPinErr && !facPinCheck) setTimeout(() => facDesbloquear(facPin, true), 0); return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div><div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>${facPinForm("Facturación")}`; }
+    setTimeout(() => cargarFacGig(false), 0);
+  }
   if (todoFilter === "Rodrigo" && mode === "hoy") return renderRodrigo(chips, selCol);
   const ca = cuentasActivas().n, sigC = pickCuenta();
   const lineaCuentas = mode !== "hoy" ? (rango ? `<div class="small muted" style="margin-top:6px">${mode === "ayer" ? "Tareas de " + esc(fechaLarga(rango[0])) : "Semana del " + esc(fechaLarga(rango[0])) + " al " + esc(fechaLarga(rango[1]))} · solo las que siguen sin hacer</div>` : "") : `<div class="small muted" style="margin-top:6px">Cuentas activas: ${EJECUTIVOS.map(o => `${o === "Berny" ? "Bernardo" : o} <b>${ca[o]}</b>`).join(" · ")} · la siguiente cuenta nueva va con <b>${sigC === "Berny" ? "Bernardo" : sigC}</b></div>`;
   return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>${lineaCuentas}
     <div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>
     ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
+    ${todoMacro === "Facturación" && facPinOk ? facGigEstado() : ""}
     ${todoGrupo === "Retro candidatos" && mode === "hoy" ? (() => {
       // CSV de WhatsApp para Kapso: uno por ejecutivo, una fila por vacante con reportes de candidatos que no pudieron contactar al reclutador
       const abiertas = open.filter(t => t.tipo === "reporte");
@@ -6691,7 +6901,7 @@ function renderInner() {
   const fList = section === "pauta" ? FILTERS.filter(f => f.id !== "notpaid") : FILTERS;
   $("seg").innerHTML = fList.map(f => `<button aria-pressed="${f.id === filterId}" data-filter="${f.id}">${esc(f.label)}${loadState === "ok" ? `<span class="n">${f.id === "all" && section === "pauta" ? Object.values(pautaDocs).filter(d => d && d.status === "Pautada").length : fBase.filter(f.test).length}</span>` : ""}</button>`).join("");
   if (section === "sop") { const si = sopItems(); $("seg").innerHTML = [["si", "Escribió"], ["no", "No escribió"], ["kapso", "Kapso"]].map(([id, l]) => `<button aria-pressed="${sopStage === id}" data-sstage="${id}">${l}<span class="n">${id === "kapso" ? Object.values(kNotas).filter(x => x.estado !== "cambio").length : si.filter(x => (id === "si") === !!x.k).length}</span></button>`).join(""); }
-  if (section === "fact") { const fi = factItems(); $("seg").innerHTML = FACT_TABS.map(([id, l]) => `<button aria-pressed="${factStage === id}" data-fstage="${id}">${l}<span class="n">${fi.filter(x => x.etapa === id).length}</span></button>`).join(""); }
+  if (section === "fact") { const fi = factItems(); $("seg").innerHTML = FACT_TABS.map(([id, l]) => `<button aria-pressed="${factStage === id}" data-fstage="${id}">${l}<span class="n">${id.startsWith("gig_") ? (facPinOk && facLog.estado === "ok" ? facLog.rows.filter(r => r.estado === (id === "gig_emit" ? "emitida" : "no_emitida")).length : "🔒") : fi.filter(x => x.etapa === id).length}</span></button>`).join(""); }
   if (section === "cal") $("seg").innerHTML = [["todas", "Todas"], ["resumen", "Resumen"], ["mes", "Proyección del mes"], ["upsell", "Upsells"], ["pack", "$2,500"], ["riesgo", "Riesgo"]].map(([id, l]) => `<button aria-pressed="${calView === id}" data-calview="${id}">${l}${id === "riesgo" && riskRows.length ? `<span class="n">${riskRows.length}</span>` : ""}</button>`).join("");
   $("note").innerHTML = (loadState === "error" && raw.length ? `<div class="note">No se pudo actualizar desde Chambas. Estás viendo los últimos datos cargados.</div>` : "") + (dbNote ? `<div class="note">${esc(dbNote)}</div>` : "") + (raw.length && kapsoNote() ? `<div class="note">${esc(kapsoNote())}</div>` : "");
   const nNotif = segKAbiertos().length;
@@ -6960,6 +7170,7 @@ async function initDb() {
   db.collection("ro_tareas").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); roTareas = n; render(); }, () => {});
   db.collection("ro_done").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); roDone = n; render(); }, () => {});
   db.collection("pronostico").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); pronSnaps = n; render(); }, () => {});
+  db.collection("fac_config").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); facConfig = n; render(); }, () => {});
   db.collection("todo").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); todoDocs = n; render(); }, () => {});
   db.collection("no_contactar").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); noContactar = n; render(); }, () => {});
   db.collection("recuperados").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); recuperados = n; render(); }, () => {});
@@ -6974,6 +7185,16 @@ async function initDb() {
 }
 
 document.addEventListener("click", e => {
+  { const t0 = e.target;
+    const fp = t0.closest && t0.closest("[data-facpdf]"); if (fp) { facVerPdf(fp.dataset.facpdf); return; }
+    const ft = t0.closest && t0.closest("[data-factimbrar]"); if (ft) { const tk = todoTasks().find(x => x.key === ft.dataset.factimbrar); if (tk) facTimbrar({ ...tk, owner:ownerOf(tk) }); return; }
+    const fn = t0.closest && t0.closest("[data-facnoemitir]"); if (fn) { const tk = todoTasks().find(x => x.key === fn.dataset.facnoemitir); if (tk) facNoEmitir({ ...tk, owner:ownerOf(tk) }); return; }
+    if (t0.closest && t0.closest("[data-facreload]")) { cargarFacGig(true); return; }
+    if (t0.closest && t0.closest("[data-faclog]")) { cargarFacLog(true); return; }
+    const fa = t0.closest && t0.closest("[data-facaviso]"); if (fa) { facReintentarAviso(fa.dataset.facaviso); return; }
+    if (t0.closest && t0.closest("[data-facaprobsave]")) { const inp = document.querySelector("[data-facaproblista]"); const lista = String(inp && inp.value || "").split(",").map(x => x.trim()).filter(Boolean).slice(0, 20);
+      if (!lista.length || !db) return; facConfig = { ...facConfig, aprobadores:{ lista, at:hoyMx() } }; db.collection("fac_config").doc("aprobadores").set({ lista, at:hoyMx() }).then(() => toast("Lista guardada")).catch(() => toast("No se guardó")); render(); return; }
+  }
   const t = e.target;
   if (popEl && !popEl.contains(t)) closePop();
   const sp_ = t.closest("[data-solpauta]"); if (sp_) { e.stopPropagation(); solPauta = sp_.dataset.solpauta; pintarSolPauta(); return; }
@@ -7124,7 +7345,12 @@ setInterval(renderUpdated, 60000);
 // #tickets-soporte: revisar el canal cada 10 minutos mientras la página está abierta
 setInterval(() => { if (mcp && slkTkState !== "loading") loadSlackTickets(true); if (mcp && vbState !== "loading") loadVambe(true); if (mcp && segRespState !== "loading") loadSegResp(true); }, 10 * 60 * 1000);
 window.addEventListener("hashchange", () => { actOn = location.hash === "#actividad"; tarOn = location.hash === "#tareas"; render(); });
+document.addEventListener("submit", e => {
+  const f = e.target && e.target.closest && e.target.closest("[data-facpinform]"); if (!f) return;
+  e.preventDefault(); const inp = f.querySelector("[data-facpin]"); facDesbloquear(inp ? inp.value : "");
+});
 document.addEventListener("change", e => {
+  if (e.target && e.target.dataset && e.target.dataset.facquien) { facQuien[e.target.dataset.facquien] = e.target.value; render(); return; }
   if (e.target && e.target.id === "man-macro") { const sub = $("man-sub"); if (sub) sub.innerHTML = manSubOpts(e.target.value); const vn = $("man-ventana"); if (vn) vn.style.display = "none"; return; }
   if (e.target && e.target.id === "man-sub") { const vn = $("man-ventana"); if (vn) vn.style.display = e.target.value === "__nueva" ? "" : "none"; return; }
   if (e.target && e.target.id === "reasig-file") { const f = e.target.files && e.target.files[0]; e.target.value = ""; reasignarDesdeCsv(f); return; }
@@ -7136,7 +7362,7 @@ document.addEventListener("change", e => {
   if (kh) { const sel = document.querySelector(`[data-knquien="${kh}"]`); const quien = (sel && sel.value) || localStorage_get("crm_autor") || ""; try { localStorage.setItem("crm_autor", quien); } catch (_) {} cambiarNota(kh, { estado:"cambio", hechoPor:quien, hechoAt:hoyMx() }); toast("Pasó a Cambios"); return; } const c = e.target && e.target.closest && e.target.closest("[data-todochk]"); if (c) todoToggle(c.dataset.todochk, c.checked); const dd = e.target && e.target.dataset && e.target.dataset.tkd; if (dd) { if (dd === "desde") tkDesde = e.target.value; else tkHasta = e.target.value; render(); } });
 
 render(); renderUpdated();
-(async () => { mcp = await use("mcp"); initDb(); load(); loadKapso(); loadRisk(); loadCancels(); sample = await use("sample"); render(); startAutoSummary(); })();
+(async () => { mcp = await use("mcp"); initDb(); if (facPin) setTimeout(() => facDesbloquear(facPin, true), 4000); load(); loadKapso(); loadRisk(); loadCancels(); sample = await use("sample"); render(); startAutoSummary(); })();
 })();
 </script>
 </body>
