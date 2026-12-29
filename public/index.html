@@ -1111,6 +1111,7 @@ const NOMBRE_APRUEBA = { Berny:"Bernardo" };
 let facPin = "", facTok = (() => { try { localStorage.removeItem("crm_fac_pin"); return localStorage.getItem("crm_fac_tok") || ""; } catch (_) { return ""; } })();
 let facPinOk = false, facPinErr = "", facPinCheck = false, facTokProbado = false;
 let facGig = { estado:"", rows:[], err:"", at:0, llave:true, token:true };
+let facRfcMails = {}, facRfcPend = new Set(); // (29 dic) correos de Gigstack por RFC para el pago con otro correo
 let facGigCuentas = {}, facLog = { estado:"", rows:[], mes:"", err:"", at:0 }, facConfig = {};
 const facBusy = new Set(), facMsg = {}, facQuien = {};
 const facAprobadores = () => { const l = facConfig.aprobadores && Array.isArray(facConfig.aprobadores.lista) ? facConfig.aprobadores.lista.filter(Boolean) : []; return l.length ? l : APROB_DEF; };
@@ -1200,7 +1201,7 @@ function facGigBloque(t) {
     ${fila("Monto", `<b>${esc(money(x.total))}</b> MXN (IVA incluido) · ${esc(FORMA_PAGO[x.forma] || (x.forma ? "Forma " + x.forma : "—"))}${x.fecha_pago ? ` · pago del ${esc(x.fecha_pago)}` : ""}`)}
     ${fila("Conversación", x.conversacion ? `<a href="${esc(kapsoConvUrl(x.conversacion))}" target="_blank" rel="noopener">Abrir en Kapso ↗</a>` : '<span class="muted">—</span>')}
     ${(() => { const pg = facPago(x); t._pago = pg;
-      return fila("Pago", pg.cargando ? '<span class="muted">revisando el sheet Revenue…</span>' : pg.ok ? `✓ ${esc(pg.txt)}` : `<span class="tag red">Pago no coincide</span> <span style="color:var(--red-text,#e03e3e)">${esc(pg.txt)}</span>`); })()}
+      return fila("Pago", pg.cargando ? '<span class="muted">revisando el sheet Revenue…</span>' : pg.ok ? (pg.otro ? `<span class="tag yellow">Pago con otro correo</span> ✓ ${esc(pg.txt)}` : `✓ ${esc(pg.txt)}`) : `<span class="tag red">Pago no coincide</span> <span style="color:var(--red-text,#e03e3e)">${esc(pg.txt)}</span>`); })()}
     ${(() => { const du = facDuplicado(x); t._dup = du;
       return du.cargando ? fila("Duplicados", '<span class="muted">revisando Gigstack…</span>') : du.error ? fila("Duplicados", `<span style="color:var(--red-text,#e03e3e)">no se pudo revisar: ${esc(du.error)}</span>`)
         : du.dup ? `<div class="small" style="margin-top:4px"><span class="tag ${du.tipo === "bloqueo" ? "red" : "yellow"}">${du.tipo === "bloqueo" ? "Ya existe la factura" : "Ojo: ya hay una factura del mismo correo y monto,"} ${esc(facFolio(du.dup))} del ${esc(facFechaMs(du.dup.fecha))} por ${esc(money(du.dup.total))}</span> <span class="muted">${esc(du.dup.uuid)}${du.tipo === "bloqueo" ? " · mismo pago (" + esc(du.dup.fecha_pago) + ")" : " · para timbrar otra hay que escribir el motivo"}</span></div>` : fila("Duplicados", x.fecha_pago ? "✓ no hay factura de este pago" : "✓ no hay otra del mismo correo y monto en 25 días"); })()}
@@ -1358,6 +1359,24 @@ function fechaPagoIso(txt, refMs) {
   return iso;
 }
 const montoIgual = (v, total) => Math.abs(v.monto - total) < 2 || Math.abs(v.monto * 1.16 - total) < 2 || Math.abs(v.monto - total / 1.16) < 2;
+// (29 dic) pago desde otro correo del mismo cliente: busca en Gigstack los correos con el mismo RFC y con esos busca el pago en Revenue
+async function cargarRfcMails(rfcs) {
+  const pend = [...new Set(rfcs)].filter(r => r && !(r in facRfcMails) && !facRfcPend.has(r)).slice(0, 25);
+  if (!pend.length) return;
+  pend.forEach(r => facRfcPend.add(r));
+  try { const j = await facApi("correosRfc", { items:pend.map(rfc => ({ rfc })) }); pend.forEach(r => { facRfcMails[r] = Array.isArray(j.res && j.res[r]) ? j.res[r] : []; }); }
+  catch (_) { pend.forEach(r => { facRfcMails[r] = []; }); }
+  pend.forEach(r => facRfcPend.delete(r)); render();
+}
+function facPagoOtroCorreo(x, ventas, yaVistos, prueba) {
+  const rfc = String(x.rfc || "").toUpperCase().trim();
+  if (!rfc || rfc === "XAXX010101000") return null;
+  if (!(rfc in facRfcMails)) { cargarRfcMails([rfc]); return { cargando:true }; }
+  const otros = (facRfcMails[rfc] || []).filter(m => !yaVistos.has(m));
+  if (!otros.length) return null;
+  const v = ventas.filter(y => otros.includes(String(y.cliente).toLowerCase()) && prueba(y) && montoIgual(y, x.total)).sort((a, b) => String(b.d).localeCompare(String(a.d)))[0];
+  return v ? { ok:true, otro:true, txt:`${money(v.monto)} del ${fmtShort(v.d)} de ${v.cliente} (fila ${v.fila}, ${v.tab}) · pagó con otro correo del mismo RFC (${rfc})`, v } : null;
+}
 function facPago(x) {
   if (!(sheetVentas || []).length) return typeof sheetState !== "undefined" && sheetState === "error" ? { mal:true, txt:"no se pudo leer el sheet Revenue para revisar el pago" } : { cargando:true };
   const ventas = sheetVentas || [];
@@ -1367,6 +1386,8 @@ function facPago(x) {
     const cerca = d => !f || d === f || d === restaDias(f + "T12:00:00", 1) || d === restaDias(f + "T12:00:00", -1); // ±1 día por zona horaria
     const v = ventas.find(y => String(y.cliente).toLowerCase() === cuenta && cerca(y.d) && montoIgual(y, x.total));
     if (v) return { ok:true, txt:`${money(v.monto)} del ${fmtShort(v.d)} de ${cuenta} (fila ${v.fila}, ${v.tab})`, v };
+    const alt = facPagoOtroCorreo(x, ventas, new Set([cuenta, correo]), y => cerca(y.d));
+    if (alt) return alt;
     const otro = f && ventas.find(y => y.d === f && montoIgual(y, x.total));
     return { mal:true, txt:`no encontré en el sheet Revenue el pago de ${money(x.total)} del ${x.fecha_pago} de ${cuenta}${otro ? ` (ese día hay uno de ${otro.cliente}, fila ${otro.fila})` : ""}` };
   }
@@ -1374,7 +1395,9 @@ function facPago(x) {
   const mails = new Set([correo, cuenta].filter(m => /@/.test(m)));
   const v = ventas.filter(y => mails.has(String(y.cliente).toLowerCase()) && y.d >= desde && montoIgual(y, x.total)).sort((a, b) => String(b.d).localeCompare(String(a.d)))[0];
   if (v) return { ok:true, txt:`${money(v.monto)} del ${fmtShort(v.d)} de ${v.cliente} (fila ${v.fila}, ${v.tab})`, v };
-  return { mal:true, txt:`no encontré en el sheet Revenue un pago de ${money(x.total)} de ${[...mails].join(" / ") || "este cliente"}` };
+  const alt = facPagoOtroCorreo(x, ventas, mails, y => y.d >= desde);
+  if (alt) return alt;
+  return { mal:true, txt:`no encontré en el sheet Revenue un pago de ${money(x.total)} de ${[...mails].join(" / ") || "este cliente"}${x.rfc ? " ni de otros correos del RFC " + x.rfc : ""}` };
 }
 // regla 6: “Marcar emitida” sin borrador → buscar la factura en Gigstack y ligarla; si no está, no se puede marcar
 async function facBuscarParaLigar(key, correo, rfc, desdeIso) {
