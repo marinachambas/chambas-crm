@@ -1107,16 +1107,17 @@ const kapsoConvUrl = id => `https://app.kapso.ai/projects/${KAPSO_PROJ}/inbox?co
 const FORMA_PAGO = { "03":"Transferencia", "04":"Tarjeta de crédito", "28":"Tarjeta de débito", "01":"Efectivo / OXXO" };
 const APROB_DEF = ["Bernardo", "Aitana", "Ilan", "Rodrigo"];
 const NOMBRE_APRUEBA = { Berny:"Bernardo" };
-let facPin = (() => { try { return localStorage.getItem("crm_fac_pin") || ""; } catch (_) { return ""; } })();
-let facPinOk = false, facPinErr = "", facPinCheck = false;
+// el PIN no se guarda en el navegador: el servidor regresa un pase firmado (12 h) que es lo único que se guarda
+let facPin = "", facTok = (() => { try { localStorage.removeItem("crm_fac_pin"); return localStorage.getItem("crm_fac_tok") || ""; } catch (_) { return ""; } })();
+let facPinOk = false, facPinErr = "", facPinCheck = false, facTokProbado = false;
 let facGig = { estado:"", rows:[], err:"", at:0, llave:true, token:true };
 let facGigCuentas = {}, facLog = { estado:"", rows:[], mes:"", err:"", at:0 }, facConfig = {};
 const facBusy = new Set(), facMsg = {}, facQuien = {};
 const facAprobadores = () => { const l = facConfig.aprobadores && Array.isArray(facConfig.aprobadores.lista) ? facConfig.aprobadores.lista.filter(Boolean) : []; return l.length ? l : APROB_DEF; };
 async function facApi(op, extra) {
-  const r = await fetch("/api/facturas", { method:"POST", headers:{ "Content-Type":"application/json" }, credentials:"same-origin", body:JSON.stringify({ op, pin:facPin, ...(extra || {}) }) });
+  const r = await fetch("/api/facturas", { method:"POST", headers:{ "Content-Type":"application/json" }, credentials:"same-origin", body:JSON.stringify({ op, ...(facPin ? { pin:facPin } : { tok:facTok }), ...(extra || {}) }) });
   let j = {}; try { j = await r.json(); } catch (_) {}
-  if (r.status === 401 || r.status === 429) { facPinOk = false; facPinErr = j.message || "PIN incorrecto"; if (r.status === 401) { facPin = ""; try { localStorage.removeItem("crm_fac_pin"); } catch (_) {} } render(); throw new Error(facPinErr); }
+  if (r.status === 401 || r.status === 429) { facPinOk = false; facPinErr = j.message || "PIN incorrecto"; if (r.status === 401) { facPin = ""; facTok = ""; try { localStorage.removeItem("crm_fac_tok"); } catch (_) {} } render(); throw new Error(facPinErr); }
   if (!r.ok) throw new Error(j.message || j.error || `Error ${r.status}`);
   return j;
 }
@@ -1125,10 +1126,11 @@ async function facDesbloquear(pin, silencioso) {
   try {
     const j = await facApi("check");
     facPinOk = true; facGig.llave = j.llave; facGig.token = j.token;
-    try { localStorage.setItem("crm_fac_pin", facPin); } catch (_) {}
+    if (j.tok) { facTok = j.tok; try { localStorage.setItem("crm_fac_tok", facTok); } catch (_) {} }
+    facPin = "";
     cargarFacGig(true); cargarFacLog(true);
-  } catch (e) { if (!silencioso && !facPinErr) facPinErr = String(e.message || e); }
-  facPinCheck = false; render();
+  } catch (e) { if (!silencioso && !facPinErr) facPinErr = String(e.message || e); if (silencioso) facPinErr = ""; }
+  facPin = ""; facPinCheck = false; render();
 }
 const facPinForm = donde => `<div class="todo-group" style="max-width:420px;padding:18px 20px;margin-top:14px">
   <div><b>🔒 ${esc(donde)}</b></div>
@@ -1197,13 +1199,21 @@ function facGigBloque(t) {
     ${fila("Cuenta de Chambas", x.cuenta ? esc(x.cuenta) : '<span class="muted">—</span>')}
     ${fila("Monto", `<b>${esc(money(x.total))}</b> MXN (IVA incluido) · ${esc(FORMA_PAGO[x.forma] || (x.forma ? "Forma " + x.forma : "—"))}${x.fecha_pago ? ` · pago del ${esc(x.fecha_pago)}` : ""}`)}
     ${fila("Conversación", x.conversacion ? `<a href="${esc(kapsoConvUrl(x.conversacion))}" target="_blank" rel="noopener">Abrir en Kapso ↗</a>` : '<span class="muted">—</span>')}
+    ${(() => { const pg = facPago(x); t._pago = pg;
+      return fila("Pago", pg.cargando ? '<span class="muted">revisando el sheet Revenue…</span>' : pg.ok ? `✓ ${esc(pg.txt)}` : `<span class="tag red">Pago no coincide</span> <span style="color:var(--red-text,#e03e3e)">${esc(pg.txt)}</span>`); })()}
+    ${(() => { const du = facDuplicado(x); t._dup = du;
+      return du.cargando ? fila("Duplicados", '<span class="muted">revisando Gigstack…</span>') : du.error ? fila("Duplicados", `<span style="color:var(--red-text,#e03e3e)">no se pudo revisar: ${esc(du.error)}</span>`)
+        : du.dup ? `<div class="small" style="margin-top:4px"><span class="tag ${du.tipo === "bloqueo" ? "red" : "yellow"}">${du.tipo === "bloqueo" ? "Ya existe la factura" : "Ojo: ya hay una factura del mismo correo y monto,"} ${esc(facFolio(du.dup))} del ${esc(facFechaMs(du.dup.fecha))} por ${esc(money(du.dup.total))}</span> <span class="muted">${esc(du.dup.uuid)}${du.tipo === "bloqueo" ? " · mismo pago (" + esc(du.dup.fecha_pago) + ")" : " · para timbrar otra hay que escribir el motivo"}</span></div>` : fila("Duplicados", x.fecha_pago ? "✓ no hay factura de este pago" : "✓ no hay otra del mismo correo y monto en 25 días"); })()}
+    ${(t.slkLines || []).length ? `<div class="v-mail" style="margin-top:4px"><span class="muted">Ticket de Slack:</span></div>${t.slkLines.map(l => `<div class="v-mail">${l}</div>`).join("")}` : ""}
     ${t.revision ? `<div class="small" style="margin-top:4px"><span class="tag orange">A revisión</span> <span class="muted">no encontré ejecutivo para esta cuenta (no ha publicado o no se encontró la cuenta)</span></div>` : ""}
     ${x.error ? `<div class="small" style="margin-top:6px;color:var(--red-text,#e03e3e)">⚠️ Gigstack no la timbró: ${esc(x.error.error || x.error)} <span class="muted">(${esc(x.error.quien || "")}${x.error.at ? ", " + esc(fechaHora(x.error.at)) : ""})</span> — corrígelo con el cliente; si los datos están mal, usa “No emitir”.</div>` : ""}
     ${msg ? `<div class="small" style="margin-top:6px;color:${msg.ok ? "var(--green-text,#0f7b6c)" : "var(--red-text,#e03e3e)"}">${esc(msg.txt)}</div>` : ""}
     <div class="pp-actions" style="margin-top:8px;align-items:center;flex-wrap:wrap">
       <label class="small muted">Aprueba <select data-facquien="${esc(id)}" ${busy ? "disabled" : ""} style="margin-left:4px;padding:4px 6px;border-radius:6px">${opts.map(n => `<option ${n === def ? "selected" : ""}>${esc(n)}</option>`).join("")}${def ? "" : '<option value="" selected>Elige…</option>'}</select></label>
       <button class="end-btn" data-facpdf="${esc(id)}" ${busy ? "disabled" : ""}>Ver PDF</button>
-      <button class="btn-primary" data-factimbrar="${esc(t.key)}" ${busy || !def ? "disabled" : ""}>${busy ? "Procesando…" : "Timbrar"}</button>
+      ${(() => { const pg = t._pago || {}, du = t._dup || {}; const bloq = pg.mal || pg.cargando || du.cargando || du.error;
+        if (du.dup) return `<button class="${du.tipo === "bloqueo" ? "end-btn" : "btn-primary"}" data-facforzar="${esc(t.key)}" ${busy || !def || pg.mal || pg.cargando ? "disabled" : ""} title="Solo con motivo; queda guardado quién lo hizo">${du.tipo === "bloqueo" ? "Timbrar de todos modos…" : "Timbrar (con motivo)…"}</button>`;
+        return `<button class="btn-primary" data-factimbrar="${esc(t.key)}" ${busy || !def || bloq ? "disabled" : ""} title="${pg.mal ? "El pago no coincide con el cliente" : bloq ? "Revisando pago y duplicados…" : ""}">${busy ? "Procesando…" : "Timbrar"}</button>`; })()}
       <button class="end-btn" data-facnoemitir="${esc(t.key)}" ${busy || !def ? "disabled" : ""}>No emitir</button>
     </div></div>`;
 }
@@ -1213,22 +1223,25 @@ async function facMarcarTodo(t, cierre) {
   todoDocs = { ...todoDocs, [t.key]:doc };
   try { await db.collection("todo").doc(t.key).set(doc); } catch (_) {}
 }
-async function facTimbrar(t) {
+async function facTimbrar(t, forzar) {
   const x = t.gig, id = x.id, quien = facQuien[id] || NOMBRE_APRUEBA[t.owner] || t.owner;
   if (!quien || facBusy.has(id)) return;
+  if (forzar) { const du = (t._dup || facDuplicado(x)).dup;
+    forzar = (prompt(`Ya existe la factura ${du ? facFolio(du) + " por " + money(du.total) : ""} de este cliente. ¿Por qué hay que timbrar otra? (queda guardado con tu nombre)`) || "").trim(); if (!forzar) return; }
   if (!confirm(`Vas a timbrar la factura de ${money(x.total)} a ${x.rfc || x.nombre}. Esto no se puede deshacer.`)) return;
   facBusy.add(id); delete facMsg[id]; render();
   try {
-    const j = await facApi("stamp", { id, quien });
+    const j = await facApi("stamp", { id, quien, ...(forzar ? { forzar } : {}) });
     if (j.ok) {
       const r = j.reg;
       await facMarcarTodo(t, `timbrada por ${quien} · folio ${r.serie || ""}${r.folio} · UUID ${r.uuid}`);
       facGig = { ...facGig, rows:facGig.rows.filter(y => y.id !== id) };
-      toast(`Timbrada: folio ${r.serie || ""}${r.folio} · ${String(r.uuid).slice(0, 8)}…${r.aviso && !r.aviso.ok ? " · ⚠️ falló el aviso a Kapso (reintenta en Facturas › Emitidas)" : ""}`);
+      toast(`Timbrada: folio ${r.serie || ""}${r.folio}${r.aviso && r.aviso.ok ? " · Kapso ok" : " · ⚠️ falló el aviso a Kapso"}`);
       cargarFacLog(true);
     } else {
       facMsg[id] = { ok:false, txt:j.error || "No se pudo timbrar" };
-      if (j.yaNo) cargarFacGig(true);
+      if (j.duplicado) { delete facDup["d:" + id]; facEmitidasDe("d:" + id, x.correo, x.rfc, 60); }
+      else if (j.yaNo) cargarFacGig(true);
       else if (!j.ocupado) facGig = { ...facGig, rows:facGig.rows.map(y => y.id === id ? { ...y, error:{ error:j.error, quien, at:new Date().toISOString() } } : y) };
     }
   } catch (e) { facMsg[id] = { ok:false, txt:String(e.message || e) }; }
@@ -1252,14 +1265,20 @@ async function facNoEmitir(t) {
   facBusy.delete(id); render();
 }
 async function facVerPdf(id) {
-  const w = window.open("", "_blank"); if (w) w.document.write("<p style='font-family:sans-serif'>Generando vista previa…</p>");
+  // la pestaña se abre en el mismo clic (si no, el navegador la bloquea) y el PDF se pone cuando contesta Gigstack
+  const w = window.open("", "_blank");
+  if (w) { try { w.document.title = "Vista previa · factura"; w.document.body.innerHTML = "<p style='font-family:sans-serif;padding:20px'>Generando vista previa en Gigstack…</p>"; } catch (_) {} }
+  delete facMsg[id]; facMsg[id] = { ok:true, txt:"Generando vista previa…" }; render();
   try {
     const j = await facApi("preview", { id });
-    if (!j.ok || !j.pdf) throw new Error(j.error || "Gigstack no regresó el PDF");
-    const bin = atob(j.pdf), arr = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    const url = URL.createObjectURL(new Blob([arr], { type:"application/pdf" }));
-    if (w) w.location.href = url; else window.open(url, "_blank");
-  } catch (e) { if (w) w.close(); toast("No se pudo abrir el PDF: " + (e.message || e)); }
+    if (!j.ok || (!j.pdf && !j.url)) throw new Error(j.error || "Gigstack no regresó el PDF");
+    let url = j.url;
+    if (j.pdf) { const bin = atob(j.pdf), arr = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i); url = URL.createObjectURL(new Blob([arr], { type:"application/pdf" })); }
+    if (w && !w.closed) { try { w.location.href = url; } catch (_) { try { w.document.body.style.margin = "0"; w.document.body.innerHTML = `<iframe src="${url}" style="border:0;width:100vw;height:100vh"></iframe>`; } catch (__) {} } }
+    else { const a = document.createElement("a"); a.href = url; a.target = "_blank"; a.rel = "noopener"; if (j.pdf) a.download = `borrador-${id}.pdf`; document.body.appendChild(a); a.click(); a.remove(); }
+    delete facMsg[id];
+  } catch (e) { if (w && !w.closed) { try { w.document.body.innerHTML = `<p style='font-family:sans-serif;padding:20px;color:#c00'>No se pudo generar el PDF: ${String(e.message || e).replace(/</g, "&lt;")}</p>`; } catch (_) { w.close(); } } facMsg[id] = { ok:false, txt:"Ver PDF: " + (e.message || e) }; }
+  render();
 }
 async function cargarFacLog(forzar) {
   if (!facPinOk || facLog.estado === "loading") return;
@@ -1274,7 +1293,7 @@ async function facReintentarAviso(id) {
   catch (e) { toast(String(e.message || e)); }
 }
 function renderFacGigLog(cual) {
-  if (!facPinOk) { if (facPin && !facPinErr) setTimeout(() => facDesbloquear(facPin, true), 0); return facPinForm(cual === "gig_emit" ? "Emitidas del bot" : "No emitidas del bot"); }
+  if (!facPinOk) { if (facTok && !facPinErr && !facPinCheck && !facTokProbado) { facTokProbado = true; setTimeout(() => facDesbloquear("", true), 0); } return facPinForm(cual === "gig_emit" ? "Emitidas del bot" : "No emitidas del bot"); }
   cargarFacLog(false);
   const rows = facLog.rows.filter(r => r.estado === (cual === "gig_emit" ? "emitida" : "no_emitida")).sort((a, b) => String(b.aprobado_en || b.rechazado_en).localeCompare(String(a.aprobado_en || a.rechazado_en)));
   const nota = facLog.estado === "loading" && !facLog.rows.length ? `<div class="note">Leyendo Gigstack…</div>` : facLog.estado === "error" ? `<div class="note">No se pudo leer: ${esc(facLog.err)} · <button class="linkbtn" data-faclog>Reintentar</button></div>` : "";
@@ -1291,6 +1310,139 @@ function facGigEstado() {
   const st = facGig.estado === "loading" ? "Leyendo borradores de Gigstack…" : facGig.estado === "error" ? `<span style="color:var(--red-text,#e03e3e)">No se pudieron leer los borradores: ${esc(facGig.err)}</span>` : facGig.estado === "ok" ? `${facGig.rows.length} ${facGig.rows.length === 1 ? "borrador" : "borradores"} del bot en Gigstack${facGig.at ? " · leído " + esc(fechaHora(new Date(facGig.at).toISOString())) : ""}` : "";
   const falta = [!facGig.llave ? "GIGSTACK_API_KEY" : "", !facGig.token ? "GROWTH_TOKEN" : ""].filter(Boolean);
   return `<div class="small muted" style="margin-top:8px">🧾 ${st} · <button class="linkbtn" data-facreload>Actualizar</button>${falta.length ? ` · <span class="tag red">Falta en Vercel: ${esc(falta.join(", "))}</span>` : ""}</div>`;
+}
+// ---------- (4.1) Reglas para que no haya facturas dobles: Gigstack es la única fuente de verdad ----------
+const facDup = {}, facPick = {}, facBuscando = new Set();
+let facBusCola = new Map(), facBusCorriendo = false;
+const RFC_RE_F = /\b([A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3})\b/;
+const rfcDeTexto = s => { const m = String(s || "").toUpperCase().match(RFC_RE_F); return m ? m[1] : ""; };
+// facturas emitidas en Gigstack de un correo/RFC (se piden por lotes al servidor; se guardan por llave)
+function facEmitidasDe(k, correo, rfc, dias) {
+  if (!facPinOk || !k) return undefined;
+  if (k in facDup) return facDup[k];
+  if (!facBusCola.has(k)) { facBusCola.set(k, { k, correo, rfc, dias:dias || 60 }); setTimeout(facCorrerBusqueda, 0); }
+  return undefined;
+}
+async function facCorrerBusqueda() {
+  if (facBusCorriendo || !facBusCola.size || !facPinOk) return;
+  facBusCorriendo = true;
+  const lote = [...facBusCola.values()].slice(0, 20); lote.forEach(x => facBusCola.delete(x.k));
+  try { const j = await facApi("buscar", { items:lote }); lote.forEach(x => { const v = j.res && j.res[x.k]; facDup[x.k] = Array.isArray(v) ? v : { error:(v && v.error) || "sin respuesta" }; }); }
+  catch (e) { lote.forEach(x => { facDup[x.k] = { error:String(e.message || e) }; }); }
+  facBusCorriendo = false; render(); if (facBusCola.size) setTimeout(facCorrerBusqueda, 300);
+}
+const facFolio = f => `${f.serie || ""}${f.folio ?? ""}`;
+const facFechaMs = ms_ => ms_ ? fmtShort(new Date(ms_).toLocaleString("sv-SE", { timeZone:"America/Mexico_City" }).slice(0, 10)) : "—";
+// regla 4 (Rodrigo): bloquea si ya hay una emitida del mismo pago (metadata.fecha_pago); sin fecha_pago, aviso si hay una del mismo correo y total en 25 días
+const normFP = v => String(v || "").toLowerCase().replace(/\s+/g, " ").trim();
+function facDuplicado(x) {
+  const em = facEmitidasDe("d:" + x.id, x.correo, x.rfc, 60);
+  if (em === undefined) return { cargando:true };
+  if (!Array.isArray(em)) return { error:em.error };
+  if (x.fecha_pago) { const d = em.find(f => f.fecha_pago && normFP(f.fecha_pago) === normFP(x.fecha_pago)); return d ? { dup:d, tipo:"bloqueo" } : {}; }
+  const d = em.find(f => Math.abs(f.total - x.total) < 1 && f.correo === String(x.correo || "").toLowerCase() && f.fecha >= Date.now() - 25 * 864e5);
+  return d ? { dup:d, tipo:"aviso" } : {};
+}
+// regla 5 (Rodrigo): bot nuevo → pago del sheet Revenue con el correo de metadata.cuenta, la fecha de metadata.fecha_pago y el monto;
+// bot viejo (FAC-xxxx, sin cuenta ni fecha_pago) → pago del correo del cliente por el monto. Si no aparece → “Pago no coincide”
+const MESES_ES = ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
+function fechaPagoIso(txt, refMs) {
+  const t = String(txt || "").toLowerCase(); let m = t.match(/(\d{4})-(\d{2})-(\d{2})/); if (m) return m[0];
+  m = t.match(/(\d{1,2})\s*(?:de\s+)?([a-záéíóú]+)(?:\s*(?:de|del)?\s*(\d{4}))?/); if (!m) return "";
+  const mes = MESES_ES.findIndex(x => m[2].startsWith(x.slice(0, 3))); if (mes < 0) return "";
+  const ref = new Date(refMs || Date.now()); let y = m[3] ? Number(m[3]) : ref.getFullYear();
+  let iso = `${y}-${String(mes + 1).padStart(2, "0")}-${String(Number(m[1])).padStart(2, "0")}`;
+  if (!m[3] && iso > ymd(new Date(ref.getTime() + 864e5))) iso = `${y - 1}${iso.slice(4)}`;
+  return iso;
+}
+const montoIgual = (v, total) => Math.abs(v.monto - total) < 2 || Math.abs(v.monto * 1.16 - total) < 2 || Math.abs(v.monto - total / 1.16) < 2;
+function facPago(x) {
+  if (!(sheetVentas || []).length) return typeof sheetState !== "undefined" && sheetState === "error" ? { mal:true, txt:"no se pudo leer el sheet Revenue para revisar el pago" } : { cargando:true };
+  const ventas = sheetVentas || [];
+  const cuenta = String(x.cuenta || "").toLowerCase().trim(), correo = String(x.correo || "").toLowerCase().trim();
+  if (cuenta && x.fecha_pago) {
+    const f = fechaPagoIso(x.fecha_pago, x.creado);
+    const cerca = d => !f || d === f || d === restaDias(f + "T12:00:00", 1) || d === restaDias(f + "T12:00:00", -1); // ±1 día por zona horaria
+    const v = ventas.find(y => String(y.cliente).toLowerCase() === cuenta && cerca(y.d) && montoIgual(y, x.total));
+    if (v) return { ok:true, txt:`${money(v.monto)} del ${fmtShort(v.d)} de ${cuenta} (fila ${v.fila}, ${v.tab})`, v };
+    const otro = f && ventas.find(y => y.d === f && montoIgual(y, x.total));
+    return { mal:true, txt:`no encontré en el sheet Revenue el pago de ${money(x.total)} del ${x.fecha_pago} de ${cuenta}${otro ? ` (ese día hay uno de ${otro.cliente}, fila ${otro.fila})` : ""}` };
+  }
+  const desde = restaDias(x.creado ? new Date(x.creado).toISOString() : localToday(), 75);
+  const mails = new Set([correo, cuenta].filter(m => /@/.test(m)));
+  const v = ventas.filter(y => mails.has(String(y.cliente).toLowerCase()) && y.d >= desde && montoIgual(y, x.total)).sort((a, b) => String(b.d).localeCompare(String(a.d)))[0];
+  if (v) return { ok:true, txt:`${money(v.monto)} del ${fmtShort(v.d)} de ${v.cliente} (fila ${v.fila}, ${v.tab})`, v };
+  return { mal:true, txt:`no encontré en el sheet Revenue un pago de ${money(x.total)} de ${[...mails].join(" / ") || "este cliente"}` };
+}
+// regla 6: “Marcar emitida” sin borrador → buscar la factura en Gigstack y ligarla; si no está, no se puede marcar
+async function facBuscarParaLigar(key, correo, rfc, desdeIso) {
+  facBuscando.add(key); delete facPick[key]; render();
+  try {
+    const j = await facApi("buscar", { items:[{ k:key, correo, rfc, dias:120 }] });
+    const v = j.res && j.res[key];
+    if (!Array.isArray(v)) throw new Error((v && v.error) || "sin respuesta");
+    const desde = desdeIso ? new Date(desdeIso).getTime() - 7 * 864e5 : 0;
+    facPick[key] = v.filter(f => f.fecha >= desde);
+  } catch (e) { facPick[key] = { error:String(e.message || e) }; }
+  facBuscando.delete(key); render();
+}
+function facPickHtml(key) {
+  if (facBuscando.has(key)) return `<div class="small muted" style="margin-top:6px">Buscando en Gigstack…</div>`;
+  const p = facPick[key]; if (!p) return "";
+  if (!Array.isArray(p)) return `<div class="small" style="margin-top:6px;color:var(--red-text,#e03e3e)">No se pudo buscar en Gigstack: ${esc(p.error)}</div>`;
+  if (!p.length) return `<div class="small" style="margin-top:6px;color:var(--red-text,#e03e3e)">No encontré ninguna factura de este cliente en Gigstack: no se puede marcar como emitida. Créala/tímbrala en Gigstack y vuelve a intentar.</div>`;
+  return `<div class="small" style="margin-top:6px">Facturas de este cliente en Gigstack · elige cuál es:</div><div class="pp-actions" style="margin-top:4px;flex-wrap:wrap">${p.slice(0, 6).map(f => `<button class="end-btn" data-facligar="${esc(key)}" data-uuid="${esc(f.uuid)}">${esc(facFolio(f))} · ${esc(money(f.total))} · ${esc(facFechaMs(f.fecha))}</button>`).join("")}</div>`;
+}
+const facSlackRfc = t => t.rfcFac ? String(t.rfcFac).toUpperCase() : rfcDeTexto((t.slk && t.slk.ctx || []).join(" "));
+const facDesde = t => (t.slk && t.slk.at) || t.desdeIso || "";
+function facSlackBloque(t) {
+  const em = facEmitidasDe("s:" + t.key, t.a.email, facSlackRfc(t), 120);
+  const desde = facDesde(t) ? new Date(facDesde(t)).getTime() - 864e5 : 0;
+  const hecha = Array.isArray(em) ? em.find(f => f.fecha >= desde) : null;
+  const msg = facMsg[t.key];
+  return `<div style="margin-top:8px">
+    ${hecha ? `<div class="small" style="color:var(--green-text,#0f7b6c)">✓ Ya está emitida en Gigstack: ${esc(facFolio(hecha))} del ${esc(facFechaMs(hecha.fecha))} por ${esc(money(hecha.total))} — se cierra sola.</div>` : `<div class="small"><span class="tag yellow">Sin borrador en Gigstack</span> <span class="muted">créalo en Gigstack y </span><button class="linkbtn" data-facreload>actualiza</button></div>`}
+    ${msg ? `<div class="small" style="margin-top:6px;color:${msg.ok ? "var(--green-text,#0f7b6c)" : "var(--red-text,#e03e3e)"}">${esc(msg.txt)}</div>` : ""}
+    <div class="pp-actions" style="margin-top:8px"><button class="end-btn" data-facslkemit="${esc(t.key)}">Marcar emitida</button><button class="end-btn" data-facslkno="${esc(t.key)}">Marcar no emitida</button></div>
+    ${facPickHtml(t.key)}</div>`;
+}
+// cierre automático: borradores que ya no están en Gigstack y tickets cuya factura ya existe en Gigstack
+let facAutoUlt = 0;
+async function facAutoCierre(tasks) {
+  if (!facPinOk || !db || facGig.estado !== "ok" || Date.now() - facAutoUlt < 60000) return;
+  facAutoUlt = Date.now();
+  const vivos = new Set(facGig.rows.map(x => "facgig:" + x.id));
+  for (const [k, d] of Object.entries(todoDocs)) {
+    if (!k.startsWith("facgig:") || d.done || d.eliminada || vivos.has(k)) continue;
+    const doc = { ...d, done:true, doneAt:hoyMx(), doneBy:null, cierre:"auto: el borrador ya no está pendiente en Gigstack (timbrado o borrado)" };
+    todoDocs = { ...todoDocs, [k]:doc }; try { await db.collection("todo").doc(k).set(doc); } catch (_) {}
+  }
+  for (const t of tasks.filter(t => (t.tipo === "fac_slack" || t.tipo === "fac_emi") && !(todoDocs[t.key] && todoDocs[t.key].done))) {
+    const em = facDup["s:" + t.key]; if (!Array.isArray(em)) continue;
+    const desde = facDesde(t) ? new Date(facDesde(t)).getTime() - 864e5 : 0;
+    const f = em.find(y => y.fecha >= desde); if (!f) continue;
+    await facCerrarSlack(t, `auto: factura ${facFolio(f)} (${f.uuid}) en Gigstack`, f);
+  }
+}
+async function facCerrarSlack(t, cierre, f) {
+  const prev = todoDocs[t.key] || {};
+  const doc = { ...prev, tipo:t.tipo || "fac_slack", grupo:"Factura", acc:t.acc, owner:prev.owner || ownerOf(t) || null, creada:prev.creada || creadaDe(prev) || hoyMx(), done:true, doneAt:hoyMx(), doneBy:myId || null, doneOwner:ownerOf(t) || null, cierre, ...(f ? { uuid:f.uuid, folio:facFolio(f) } : {}) };
+  todoDocs = { ...todoDocs, [t.key]:doc };
+  try { await db.collection("todo").doc(t.key).set(doc); } catch (_) {}
+  // también en la pestaña Facturas (si ese WhatsApp tiene su solicitud ahí)
+  const ph = t.facWa || normPh(t.a.wa);
+  if (ph && facturas[ph]) { const fd = f ? { ...facturas[ph], emitida_at:new Date().toISOString(), emitida_by:"Gigstack", factura_id:f.uuid, updatedAt:Date.now() } : { ...facturas[ph], no_emitida_at:new Date().toISOString(), no_emitida_by:myId || null, no_emitida_motivo:cierre, updatedAt:Date.now() };
+    facturas = { ...facturas, [ph]:fd }; try { await db.collection("facturas").doc(ph).set(fd); } catch (_) {} }
+}
+// lo que se procesó hoy desde Growth (para ver si Kapso contestó ok y reintentar el aviso)
+function facHoyBloque() {
+  const hoy = localToday();
+  const rows = facLog.rows.filter(r => !r.fueraDeGrowth && mxDate(r.aprobado_en || r.rechazado_en || "") === hoy).sort((a, b) => String(b.aprobado_en || b.rechazado_en).localeCompare(String(a.aprobado_en || a.rechazado_en)));
+  if (!rows.length) return "";
+  return `<div class="todo-group" style="padding:10px 14px;margin-top:10px"><div class="small"><b>Procesadas hoy</b> <span class="muted">· ${rows.length}</span></div>
+    ${rows.map(r => `<div class="small" style="margin-top:4px">${r.estado === "emitida" ? "🧾 Timbrada" : "🚫 No emitida"} · <b>${esc(r.nombre || r.rfc || "")}</b> · ${esc(money(r.total))} · ${esc(r.aprobado_por || r.rechazado_por || "")}
+      ${r.estado === "emitida" ? ` · ${esc((r.serie || "") + (r.folio ?? ""))} · <span class="muted">${esc(r.uuid || "")}</span>${r.correo_enviado === false ? ' · <span class="tag yellow">sin correo (pruebas)</span>' : ""}` : ` · <span class="muted">${esc(r.motivo_no_emitir || "")}</span>`}
+      · Kapso: ${r.aviso && r.aviso.ok ? '<span class="tag green">ok</span>' : `<span class="tag red">falló</span> <span class="muted">${esc((r.aviso && r.aviso.error) || "")}</span>${r.estado === "emitida" ? ` <button class="linkbtn" data-facaviso="${esc(r.id)}">Reintentar aviso</button>` : ""}`}</div>`).join("")}</div>`;
 }
 function facAprobEditor() {
   return `<details class="small" style="margin-top:10px"><summary class="muted">Editar lista de quién aprueba</summary>
@@ -1322,7 +1474,7 @@ function renderFacturas() {
         ? `${d.rfc ? `<b>${esc(d.rfc)}</b>` : '<span class="muted">RFC no detectado</span>'}${d.adjunto ? ` · <a href="${esc(d.adjunto)}" target="_blank" rel="noopener">Ver archivo</a>` : ""}<div class="vs" style="text-align:left">compartió ${esc(fFecha(d.datos_last || d.datos_at))}</div>`
         : `<span class="small">${esc(d.texto || "")}</span>`;
       const hint = d.enviada_at && (!d.req_last || d.enviada_at > d.req_last) ? `<div class="vs" style="color:var(--orange-text)">Kapso dice que ya la envió (${esc(fFecha(d.enviada_at))})</div>` : "";
-      return `<tr>${cli(x)}<td>${esc(fFecha(d.req_last || d.solicito_at))}</td><td style="max-width:360px">${mid}</td><td style="text-align:right">${db ? `<div class="pp-actions" style="justify-content:flex-end"><button class="end-btn" data-femit="${esc(x.wa)}">Marcar emitida</button><button class="end-btn" data-fnoemit="${esc(x.wa)}" title="Se solicitó pero no se va a emitir">No emitida</button></div>` : ""}${hint}</td></tr>`;
+      return `<tr>${cli(x)}<td>${esc(fFecha(d.req_last || d.solicito_at))}</td><td style="max-width:360px">${mid}</td><td style="text-align:right">${db ? `<div class="pp-actions" style="justify-content:flex-end"><button class="end-btn" data-femit="${esc(x.wa)}">Marcar emitida</button><button class="end-btn" data-fnoemit="${esc(x.wa)}" title="Se solicitó pero no se va a emitir">No emitida</button></div>` : ""}${hint}${facPickHtml("f:" + x.wa)}</td></tr>`;
     });
   }
   const note = !Object.keys(facturas).length ? `<div class="note">${autoRun ? "Revisando conversaciones de Kapso para detectar solicitudes de factura…" : "Pica Actualizar (arriba a la derecha) para revisar Kapso y detectar solicitudes de factura."}</div>` : "";
@@ -1735,8 +1887,10 @@ async function loadSlackTickets(fresh = false) {
     const aprob = await leer("factura por aprobar");
     // un aviso por conversación: el más reciente (los anteriores se juntan como historial)
     const porConv = kind => { const m = {}; avisos.filter(x => x.kind === kind).sort((a, b) => String(a.at).localeCompare(String(b.at))).forEach(x => { const k = x.conv || ("t" + x.ticket); const prev = m[k]; m[k] = { ...x, primero:prev ? prev.primero : x.at, n:(prev ? prev.n : 0) + 1, tickets:[...new Set([...(prev ? prev.tickets : []), x.ticket].filter(Boolean))] }; }); return Object.values(m); };
-    slkTk = porConv("humana");
-    slkFac = porConv("factura").map(x => { const ph = normPh(x.num); const a = aprob.filter(y => y.ph && y.ph === ph).sort((p, q) => String(q.at).localeCompare(String(p.at)))[0]; return a ? { ...x, folio:a.folio, url:a.url } : x; });
+    // (4.1) en Facturación solo entran tickets con tema de factura; los demás (cancelación, error, renovación…) van a Soporte aunque el aviso diga “su factura”
+    const esTemaFac = x => /factur/i.test(x.tema || "") || !x.tema;
+    slkTk = [...porConv("humana"), ...porConv("factura").filter(x => !esTemaFac(x)).map(x => ({ ...x, kind:"humana" }))];
+    slkFac = porConv("factura").filter(esTemaFac).map(x => { const ph = normPh(x.num); const a = aprob.filter(y => y.ph && y.ph === ph).sort((p, q) => String(q.at).localeCompare(String(p.at)))[0]; return a ? { ...x, folio:a.folio, url:a.url } : x; });
     slkTkState = "ok"; slkTkErr = "";
   } catch (e) {
     slkTkState = "error"; slkTkErr = (e && (e.code || e.message)) || "error";
@@ -3789,7 +3943,7 @@ function todoTasks() {
     if (false && x.etapa === "solicito") tasks.push({ key:`fac:sol:${x.key}:${String(ped).slice(0, 10)}`, acc:x.key, grupo:"Factura", tipo:"fac_sol", a, facWa:x.wa, peso:-Number(String(ped).replace(/\D/g, "").slice(0, 12) || 0),
       lines:[`Pidió factura el ${esc(fFecha(ped))}${d.texto ? ` · “${esc(d.texto.slice(0, 120))}”` : ""}`, kapsoLine(x.wa, String(ped).slice(0, 10))],
       msg:o => `Hola, soy ${o} de Chambas 👋 Recibimos tu solicitud de factura. Para emitirla, ¿me compartes tu Constancia de Situación Fiscal en PDF? Si no la tienes a la mano, también me sirve tu RFC, razón social, código postal, régimen fiscal y el correo al que te la enviamos.` });
-    if (false && x.etapa === "datos") tasks.push({ key:`fac:emi:${x.key}:${String(d.datos_last || d.datos_at || ped).slice(0, 10)}`, acc:x.key, grupo:"Factura", tipo:"fac_emi", a, peso:-Number(String(d.datos_last || ped).replace(/\D/g, "").slice(0, 12) || 0), facWa:x.wa,
+    if (x.etapa === "datos") tasks.push({ key:`fac:emi:${x.key}:${String(d.datos_last || d.datos_at || ped).slice(0, 10)}`, acc:x.key, grupo:"Factura", tipo:"fac_emi", a, desdeIso:d.datos_last || d.datos_at || ped, rfcFac:d.rfc || "", peso:-Number(String(d.datos_last || ped).replace(/\D/g, "").slice(0, 12) || 0), facWa:x.wa,
       lines:[`Compartió sus datos el ${esc(fFecha(d.datos_last || d.datos_at))} · ${d.rfc ? `RFC <b>${esc(d.rfc)}</b>` : "RFC no detectado"}${d.adjunto ? ` · <a href="${esc(d.adjunto)}" target="_blank" rel="noopener">Ver constancia</a>` : ""}`,
         ...((x.cuentas || []).length > 1 ? [`<span style="color:var(--orange-text)">Mismo WhatsApp en ${x.cuentas.length} cuentas (${esc(x.cuentas.join(", "))}): es una sola solicitud — revisa si va una factura o una por cuenta</span>`] : []),
         ...(d.enviada_at && (!d.req_last || d.enviada_at > d.req_last) ? [`<span style="color:var(--orange-text)">Kapso dice que ya la envió (${esc(fFecha(d.enviada_at))}) — confirma y márcala como emitida</span>`] : []),
@@ -4059,12 +4213,21 @@ function todoTasks() {
   });
   // (4.0) facturas del bot: un borrador de Gigstack = una tarea (reemplaza a “Emitir factura”); los tickets de factura de Slack siguen como respaldo
   const gigT = tareasFacGig(); tasks.push(...gigT);
+  const gigPor = (() => { const m = {}; gigT.forEach(t => { const x = t.gig; [normPh(x.telefono) && "t:" + normPh(x.telefono), x.correo && "m:" + x.correo.toLowerCase(), x.cuenta && "m:" + x.cuenta.toLowerCase(), x.rfc && "r:" + x.rfc.toUpperCase(), x.folio_bot && "f:" + x.folio_bot.toUpperCase()].filter(Boolean).forEach(k => { m[k] ||= t; }); }); return m; })();
   const gigFolios = new Set(gigT.map(t => String(t.gig.folio_bot || "").toUpperCase()).filter(Boolean));
+  // (4.1) “Emitir factura” (ya mandaron datos) que ya tiene borrador en Gigstack → se junta en la tarjeta del borrador
+  for (let i = tasks.length - 1; i >= 0; i--) { const t = tasks[i]; if (t.tipo !== "fac_emi") continue;
+    const gt = (normPh(t.facWa || t.a.wa) && gigPor["t:" + normPh(t.facWa || t.a.wa)]) || (t.a.email && gigPor["m:" + String(t.a.email).toLowerCase()]) || (t.rfcFac && gigPor["r:" + String(t.rfcFac).toUpperCase()]);
+    if (gt) { gt.slkLines = [...(gt.slkLines || []), ...(t.lines || []).slice(0, 1)]; tasks.splice(i, 1); } }
   const facTels = new Set(tasks.filter(t => t.tipo === "fac_emi" || t.tipo === "fac_gig").map(t => normPh(t.facWa || t.a.wa)).filter(Boolean));
   // cruce con la sección Facturas: si ese WhatsApp o correo ya tiene su solicitud ahí (con datos, emitida o no emitida después del aviso), no se duplica
   const facPorMail = {}; Object.entries(facturas).forEach(([fph, fd]) => (fd.emails || []).forEach(e => { facPorMail[String(e).toLowerCase()] = fph; }));
   slkFac.filter(x => x.at >= limSlk).forEach(x => {
     const ph = normPh(x.num);
+    // regla 2: una sola tarjeta por cliente: si hay borrador del mismo teléfono, correo, RFC o folio, el ticket se junta en esa tarjeta
+    { const rfcT = rfcDeTexto((x.ctx || []).join(" "));
+      const gt = gigPor["t:" + ph] || (x.email && gigPor["m:" + String(x.email).toLowerCase()]) || (rfcT && gigPor["r:" + rfcT]) || (x.folio && gigPor["f:" + String(x.folio).toUpperCase()]);
+      if (gt) { gt.slkLines = [...(gt.slkLines || []), ...ctxLines(x)]; return; } }
     if (facTels.has(ph) || (x.folio && gigFolios.has(String(x.folio).toUpperCase()))) return;
     const fph = facturas[ph] ? ph : facPorMail[String(x.email || "").toLowerCase()];
     const fd = fph && facturas[fph];
@@ -4081,7 +4244,7 @@ function todoTasks() {
       a:{ empresa:x.empresa || du.empresa || (r && r.empresa) || x.cliente || "+" + ph, email:x.email || (r && r.email) || "", tel:(r && r.tel) || "+" + ph, wa:ph },
       head:`Factura de <b>${esc(x.empresa || du.empresa || x.cliente || "+" + ph)}</b>${x.cliente && x.empresa ? ` · ${esc(x.cliente)}` : ""}`,
       facWa:fd ? fph : "",
-      lines:[...ctxLines(x), ...(x.url ? [`<a href="${esc(x.url)}" target="_blank" rel="noopener">Revisar y aprobar ${esc(x.folio || "la factura")} ↗</a>`] : [])] });
+      slk:x, lines:[...ctxLines(x), ...(x.folio ? [`<span class="muted">Folio del bot: ${esc(x.folio)}</span>`] : [])] });
   });
   tasks.push(...tareasComunicacion(hoy));
   tasks.sort((x, y) => (x.grupo === y.grupo ? (y.peso || 0) - (x.peso || 0) : 0));
@@ -4205,7 +4368,7 @@ const TODO_TIPOS = {
   fac_slack:{ titulo:"Clientes que necesitan su factura (#tickets-soporte)", instr:"Avisos del Agente de Soporte en Slack #tickets-soporte: el cliente pidió su factura o tiene un problema con ella. Revisar el contexto, emitir o corregir la factura (si hay liga de aprobación, revisarla ahí), contestarle en Kapso y marcar como hecha." },
   fac_sol:{ titulo:"Pidieron factura y faltan sus datos", instr:"Pedirles su Constancia de Situación Fiscal (o RFC, razón social, código postal, régimen y correo). Cuando la manden, la tarea pasa sola a “Emitir factura”." },
   fac_gig:{ titulo:"Facturas por aprobar", instr:"Borradores que armó el bot de soporte en Gigstack. Revisa el PDF, confirma quién aprueba (viene el ejecutivo de la cuenta) y pica “Timbrar”: se timbra, se manda al correo del cliente y Kapso le avisa por WhatsApp. Si los datos están mal o no procede, pica “No emitir” con el motivo: Kapso le avisa al cliente y abre el ticket Factura." },
-  fac_emi:{ titulo:"Emitir factura", instr:"Ya mandaron sus datos fiscales: emitir la factura y enviarla. Al terminar, pica “Marcar emitida”. Si al final no se va a emitir, pica “Marcar no emitida”. Las dos se actualizan también en la sección Facturas." },
+  fac_emi:{ titulo:"Emitir factura (sin borrador en Gigstack)", instr:"Ya mandaron sus datos fiscales pero no hay borrador del bot en Gigstack. Créalo en Gigstack y pica “actualiza”: la tarjeta pasa a “Facturas por aprobar” con sus botones. “Marcar emitida” solo funciona si la factura ya existe en Gigstack; “Marcar no emitida” pide el motivo." },
   ticket:{ titulo:"Tickets de soporte sin resolver", instr:"Salen de los avisos de “asistencia humana” en Slack #tickets-soporte y de lo que detecta Claude en Kapso (sin duplicar la misma conversación). Tickets donde el cliente pidió hablar con una persona, quiere cancelar o quiere comprar más, y que siguen sin resolverse. Contestar en Kapso y marcar como hecha cuando quede resuelto." },
   react:{ titulo:"Clientes sin publicar en más de 3 meses", instr:"Clientes que llevan más de 3 meses sin publicar, no tienen vacantes activas ni plan, y no tienen quejas en Kapso. Escribirles para saber si tienen una nueva vacante que cubrir. El botón de WhatsApp abre con el mensaje escrito." },
   pagofallo:{ titulo:"Su pago no pasó", instr:"El cobro falló pero el cliente NO canceló su suscripción. Escribirle para que revise su método de pago o pague por transferencia. Desaparece sola cuando el cobro pasa o si cancela." },
@@ -5345,7 +5508,7 @@ function renderTodo(mode = "hoy") {
     const a = t.a, d = t.d, isDone = d && d.done;
     return `<div class="todo-item${isDone ? " done" : ""}">
       ${(() => { const cid = segConvId(t); return cid ? (segK[cid] ? `<button class="plus-btn on" data-segplus="${esc(t.key)}" title="Ver en la pestaña Seguimiento">✓ En seguimiento</button>` : `<button class="plus-btn" data-segplus="${esc(t.key)}" title="Dar seguimiento a esta conversación en la pestaña Seguimiento">+ Seguir</button>`) : ""; })()}
-      ${t.tipo === "pdec" || t.tipo === "rec" || (t.tipo === "fac_gig" && !isDone) ? "" : `<label class="todo-check"><input type="checkbox" data-todochk="${esc(t.key)}" ${isDone ? "checked" : ""} ${d && db ? "" : "disabled"} aria-label="Marcar como hecha"></label>${!isDone && d && db ? `<button class="todo-omit" data-todoomit="${esc(t.key)}" title="No se hizo, a propósito: se quita de pendientes" aria-label="No se hizo (intencional)">❌</button>` : ""}`}
+      ${t.tipo === "pdec" || t.tipo === "rec" || ((t.tipo === "fac_gig" || t.tipo === "fac_slack" || t.tipo === "fac_emi") && !isDone) ? "" : `<label class="todo-check"><input type="checkbox" data-todochk="${esc(t.key)}" ${isDone ? "checked" : ""} ${d && db ? "" : "disabled"} aria-label="Marcar como hecha"></label>${!isDone && d && db ? `<button class="todo-omit" data-todoomit="${esc(t.key)}" title="No se hizo, a propósito: se quita de pendientes" aria-label="No se hizo (intencional)">❌</button>` : ""}`}
       <span class="tl-btns">${t.tipo === "vambe" ? `<a class="vb-btn" href="${esc(t.vambe || VAMBE_APP)}" target="_blank" rel="noopener" title="${t.vambe ? "Abrir el chat en Vambe" : "Abrir Vambe (la alerta no trae liga directa al chat)"}">${VB_ICON}</a>` : ""}${a.wa ? `<a class="wa-btn" href="https://wa.me/${esc(a.wa)}${t.msg ? "?text=" + encodeURIComponent(t.msg(t.owner || "tu ejecutivo")) : ""}" target="_blank" rel="noopener" title="${t.msg ? "Abrir WhatsApp con el mensaje escrito" : "Escribirle por WhatsApp"}">${WA_ICON}</a>` : ""}${kapsoBtn(a.wa)}</span>
       <div class="todo-body">
         <div>${t.head || `Contactar a <b>${esc(a.empresa || a.email)}</b>`}${isDone && d.omitida ? ` <span class="tag red">❌ No se hizo (intencional)</span>` : ""}</div>
@@ -5356,7 +5519,8 @@ function renderTodo(mode = "hoy") {
         ${t.tipo === "pdec" && !isDone ? `<div class="pp-actions" style="margin-top:8px"><button class="btn-primary" data-pdec="si" data-key="${esc(t.key)}">La quiero pautar</button><button class="end-btn" data-pdec="no" data-key="${esc(t.key)}">No la quiero pautar</button></div>` : ""}
         ${t.tipo === "rec" && !isDone ? `<div class="pp-actions" style="margin-top:8px"><button class="btn-primary" data-comresp="mismo" data-cid="${esc(t.contactoId)}">Sí, el mismo día</button><button class="end-btn" data-comresp="despues" data-cid="${esc(t.contactoId)}">Sí, después</button><button class="end-btn" data-comresp="no" data-cid="${esc(t.contactoId)}">No contestó</button></div>` : ""}
         ${t.tipo === "fac_gig" && !isDone && t.gig ? facGigBloque(t) : ""}
-        ${(t.tipo === "fac_emi" || t.tipo === "fac_sol") && !isDone ? `<div class="pp-actions" style="margin-top:8px">${t.tipo === "fac_emi" ? `<button class="btn-primary" data-facemit="${esc(t.key)}">Marcar emitida</button>` : ""}<button class="end-btn" data-facnoemit="${esc(t.key)}" title="Se solicitó pero no se va a emitir">Marcar no emitida</button></div>` : ""}
+        ${(t.tipo === "fac_slack" || t.tipo === "fac_emi") && !isDone ? (facPinOk ? facSlackBloque(t) : "") : ""}
+        ${t.tipo === "fac_sol" && !isDone ? `<div class="pp-actions" style="margin-top:8px">${t.tipo === "fac_emi" ? `<button class="btn-primary" data-facemit="${esc(t.key)}">Marcar emitida</button>` : ""}<button class="end-btn" data-facnoemit="${esc(t.key)}" title="Se solicitó pero no se va a emitir">Marcar no emitida</button></div>` : ""}
         ${t.tipo === "pdec" && isDone ? `<div class="vs" style="text-align:left">${d.decision === "si" ? "Pedida para pautar" : "Decidió no pautarla"}</div>` : ""}
         ${t.msg && !isDone ? `<details class="todo-msg"><summary>Ver mensaje sugerido</summary><div>${esc(t.msg(t.owner || "tu ejecutivo"))}</div><button class="linkbtn small" data-copymsg="${esc(t.key)}">Copiar</button></details>` : ""}
         ${isDone ? `<div class="vs" style="text-align:left">Hecha ${esc(d.doneAt ? fmtShort(d.doneAt.slice(0, 10)) + ", " + d.doneAt.slice(11, 16) : "")}</div>` : ""}
@@ -5370,8 +5534,8 @@ function renderTodo(mode = "hoy") {
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
   // (4.0) Facturación pide PIN para abrirse
   if (todoMacro === "Facturación" && !(todoFilter === "Rodrigo" && mode === "hoy")) {
-    if (!facPinOk) { if (facPin && !facPinErr && !facPinCheck) setTimeout(() => facDesbloquear(facPin, true), 0); return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div><div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>${facPinForm("Facturación")}`; }
-    setTimeout(() => cargarFacGig(false), 0);
+    if (!facPinOk) { if (facTok && !facPinErr && !facPinCheck && !facTokProbado) { facTokProbado = true; setTimeout(() => facDesbloquear("", true), 0); } return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div><div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>${facPinForm("Facturación")}`; }
+    setTimeout(() => { cargarFacGig(false); cargarFacLog(false); facAutoCierre(todoTasks()); }, 0);
   }
   if (todoFilter === "Rodrigo" && mode === "hoy") return renderRodrigo(chips, selCol);
   const ca = cuentasActivas().n, sigC = pickCuenta();
@@ -5379,7 +5543,7 @@ function renderTodo(mode = "hoy") {
   return `${resumenAtr}<div class="rchips" style="margin-top:14px">${chips}</div>${lineaCuentas}
     <div class="seg2 todo-gtabs todo-macro sel-${selCol}">${mtabs}</div>
     ${gruposVis.length > 1 ? `<div class="seg2 todo-gtabs sel-${selCol}">${gtabs}</div>` : ""}
-    ${todoMacro === "Facturación" && facPinOk ? facGigEstado() : ""}
+    ${todoMacro === "Facturación" && facPinOk ? facGigEstado() + facHoyBloque() : ""}
     ${todoGrupo === "Retro candidatos" && mode === "hoy" ? (() => {
       // CSV de WhatsApp para Kapso: uno por ejecutivo, una fila por vacante con reportes de candidatos que no pudieron contactar al reclutador
       const abiertas = open.filter(t => t.tipo === "reporte");
@@ -7189,7 +7353,18 @@ document.addEventListener("click", e => {
     const fp = t0.closest && t0.closest("[data-facpdf]"); if (fp) { facVerPdf(fp.dataset.facpdf); return; }
     const ft = t0.closest && t0.closest("[data-factimbrar]"); if (ft) { const tk = todoTasks().find(x => x.key === ft.dataset.factimbrar); if (tk) facTimbrar({ ...tk, owner:ownerOf(tk) }); return; }
     const fn = t0.closest && t0.closest("[data-facnoemitir]"); if (fn) { const tk = todoTasks().find(x => x.key === fn.dataset.facnoemitir); if (tk) facNoEmitir({ ...tk, owner:ownerOf(tk) }); return; }
-    if (t0.closest && t0.closest("[data-facreload]")) { cargarFacGig(true); return; }
+    if (t0.closest && t0.closest("[data-facreload]")) { Object.keys(facDup).forEach(k => delete facDup[k]); cargarFacGig(true); return; }
+    const ff = t0.closest && t0.closest("[data-facforzar]"); if (ff) { const tk = todoTasks().find(x => x.key === ff.dataset.facforzar); if (tk) { const o = ownerOf(tk); facTimbrar({ ...tk, owner:o, _dup:facDuplicado(tk.gig) }, true); } return; }
+    const fse = t0.closest && t0.closest("[data-facslkemit]"); if (fse) { const tk = todoTasks().find(x => x.key === fse.dataset.facslkemit); if (tk) facBuscarParaLigar(tk.key, tk.a.email, facSlackRfc(tk), facDesde(tk)); return; }
+    const fsn = t0.closest && t0.closest("[data-facslkno]"); if (fsn) { const tk = todoTasks().find(x => x.key === fsn.dataset.facslkno); if (!tk) return;
+      const motivo = (prompt(`¿Por qué no se emite la factura de ${tk.a.empresa || tk.a.email}?`) || "").trim(); if (!motivo) return;
+      facCerrarSlack(tk, `no emitida (${NOMBRE_APRUEBA[ownerOf(tk)] || ownerOf(tk) || "equipo"}): ${motivo}`).then(() => { toast("Marcada como no emitida"); render(); }); return; }
+    const fl = t0.closest && t0.closest("[data-facligar]"); if (fl) { const key = fl.dataset.facligar, f = (facPick[key] || []).find(y => y.uuid === fl.dataset.uuid); if (!f) return;
+      if (!confirm(`Ligar la factura ${facFolio(f)} por ${money(f.total)} (${f.uuid}) y marcarla como emitida?`)) return;
+      delete facPick[key];
+      if (key.startsWith("f:")) { const ph = key.slice(2); const fd = { ...(facturas[ph] || {}), emitida_at:new Date().toISOString(), emitida_by:"Gigstack", factura_id:f.uuid, factura_folio:facFolio(f), updatedAt:Date.now() };
+        facturas = { ...facturas, [ph]:fd }; if (db) db.collection("facturas").doc(ph).set(fd).catch(() => {}); toast("Ligada y marcada emitida"); render(); return; }
+      const tk = todoTasks().find(x => x.key === key); if (tk) facCerrarSlack(tk, `emitida: factura ${facFolio(f)} (${f.uuid}) en Gigstack`, f).then(() => { toast("Ligada y marcada emitida"); render(); }); return; }
     if (t0.closest && t0.closest("[data-faclog]")) { cargarFacLog(true); return; }
     const fa = t0.closest && t0.closest("[data-facaviso]"); if (fa) { facReintentarAviso(fa.dataset.facaviso); return; }
     if (t0.closest && t0.closest("[data-facaprobsave]")) { const inp = document.querySelector("[data-facaproblista]"); const lista = String(inp && inp.value || "").split(",").map(x => x.trim()).filter(Boolean).slice(0, 20);
@@ -7314,7 +7489,9 @@ document.addEventListener("click", e => {
   if (t.closest("[data-tkcls]")) { classifyPendingTickets(); return; }
   const ss_ = t.closest("[data-sstage]"); if (ss_) { sopStage = ss_.dataset.sstage; render(); return; }
   const fs_ = t.closest("[data-fstage]"); if (fs_) { factStage = fs_.dataset.fstage; render(); return; }
-  const fe = t.closest("[data-femit]"); if (fe) { setEmitida(fe.dataset.femit, true); return; }
+  const fe = t.closest("[data-femit]"); if (fe) { // (4.1) solo se marca emitida si la factura existe en Gigstack
+    if (!facPinOk) { toast("Abre To-do › Facturación con el PIN para poder buscar la factura en Gigstack"); return; }
+    const ph = fe.dataset.femit, fd = facturas[ph] || {}; facBuscarParaLigar("f:" + ph, (fd.emails || [])[0] || "", fd.rfc || "", fd.req_last || fd.solicito_at || ""); return; }
   const fne = t.closest("[data-fnoemit]"); if (fne) { setNoEmitida(fne.dataset.fnoemit, true); return; }
   const fnb = t.closest("[data-fnoback]"); if (fnb) { setNoEmitida(fnb.dataset.fnoback, false); return; }
   const fb = t.closest("[data-fback]"); if (fb) { setEmitida(fb.dataset.fback, false); return; }
@@ -7362,7 +7539,7 @@ document.addEventListener("change", e => {
   if (kh) { const sel = document.querySelector(`[data-knquien="${kh}"]`); const quien = (sel && sel.value) || localStorage_get("crm_autor") || ""; try { localStorage.setItem("crm_autor", quien); } catch (_) {} cambiarNota(kh, { estado:"cambio", hechoPor:quien, hechoAt:hoyMx() }); toast("Pasó a Cambios"); return; } const c = e.target && e.target.closest && e.target.closest("[data-todochk]"); if (c) todoToggle(c.dataset.todochk, c.checked); const dd = e.target && e.target.dataset && e.target.dataset.tkd; if (dd) { if (dd === "desde") tkDesde = e.target.value; else tkHasta = e.target.value; render(); } });
 
 render(); renderUpdated();
-(async () => { mcp = await use("mcp"); initDb(); if (facPin) setTimeout(() => facDesbloquear(facPin, true), 4000); load(); loadKapso(); loadRisk(); loadCancels(); sample = await use("sample"); render(); startAutoSummary(); })();
+(async () => { mcp = await use("mcp"); initDb(); if (facTok) { facTokProbado = true; setTimeout(() => facDesbloquear("", true), 4000); } load(); loadKapso(); loadRisk(); loadCancels(); sample = await use("sample"); render(); startAutoSummary(); })();
 })();
 </script>
 </body>
