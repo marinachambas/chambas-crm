@@ -121,7 +121,16 @@ module.exports = requireAuth(async (req, res) => {
   await checkPin(req, b.pin, b.tok);
   const op = String(b.op || "");
 
-  if (op === "check") return send(res, 200, { ok:true, tok:pase(), llave:!!process.env.GIGSTACK_API_KEY, token:!!process.env.GROWTH_TOKEN });
+  if (op === "check") {
+    // modo de la llave (livemode de Gigstack): pruebas → aviso a Kapso con prueba:true y sin correo a clientes; producción → normal
+    let modo = "";
+    if (process.env.GIGSTACK_API_KEY) {
+      for (const path of ["/invoices/draft?limit=1", "/invoices/income?limit=1"]) {
+        try { const r = await gig("GET", path); const d = r.ok && Array.isArray(r.j.data) && r.j.data[0]; if (d && typeof d.livemode === "boolean") { modo = d.livemode ? "produccion" : "pruebas"; break; } } catch (_) {}
+      }
+    }
+    return send(res, 200, { ok:true, tok:pase(), llave:!!process.env.GIGSTACK_API_KEY, token:!!process.env.GROWTH_TOKEN, modo });
+  }
 
   if (op === "list") {
     const out = []; let next = null;
