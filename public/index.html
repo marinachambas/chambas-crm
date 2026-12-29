@@ -1125,7 +1125,7 @@ async function facDesbloquear(pin, silencioso) {
   if (facPinCheck) return; facPinCheck = true; facPin = String(pin || "").trim(); facPinErr = "";
   try {
     const j = await facApi("check");
-    facPinOk = true; facGig.llave = j.llave; facGig.token = j.token;
+    facPinOk = true; facGig.llave = j.llave; facGig.token = j.token; facGig.modo = j.modo || "";
     if (j.tok) { facTok = j.tok; try { localStorage.setItem("crm_fac_tok", facTok); } catch (_) {} }
     facPin = "";
     cargarFacGig(true); cargarFacLog(true);
@@ -1309,7 +1309,9 @@ function renderFacGigLog(cual) {
 function facGigEstado() {
   const st = facGig.estado === "loading" ? "Leyendo borradores de Gigstack…" : facGig.estado === "error" ? `<span style="color:var(--red-text,#e03e3e)">No se pudieron leer los borradores: ${esc(facGig.err)}</span>` : facGig.estado === "ok" ? `${facGig.rows.length} ${facGig.rows.length === 1 ? "borrador" : "borradores"} del bot en Gigstack${facGig.at ? " · leído " + esc(fechaHora(new Date(facGig.at).toISOString())) : ""}` : "";
   const falta = [!facGig.llave ? "GIGSTACK_API_KEY" : "", !facGig.token ? "GROWTH_TOKEN" : ""].filter(Boolean);
-  return `<div class="small muted" style="margin-top:8px">🧾 ${st} · <button class="linkbtn" data-facreload>Actualizar</button>${falta.length ? ` · <span class="tag red">Falta en Vercel: ${esc(falta.join(", "))}</span>` : ""}</div>`;
+  const modo = facGig.modo || (facGig.rows.length ? (facGig.rows.some(x => x.livemode) ? "produccion" : "pruebas") : "");
+  const modoTag = modo === "pruebas" ? '<span class="tag yellow">Gigstack: pruebas</span> ' : modo === "produccion" ? '<span class="tag green">Gigstack: producción</span> ' : '<span class="tag">Gigstack: modo sin confirmar</span> ';
+  return `<div class="small muted" style="margin-top:8px">${modoTag}🧾 ${st} · <button class="linkbtn" data-facreload>Actualizar</button>${falta.length ? ` · <span class="tag red">Falta en Vercel: ${esc(falta.join(", "))}</span>` : ""}</div>`;
 }
 // ---------- (4.1) Reglas para que no haya facturas dobles: Gigstack es la única fuente de verdad ----------
 const facDup = {}, facPick = {}, facBuscando = new Set();
