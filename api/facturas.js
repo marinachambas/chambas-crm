@@ -16,7 +16,9 @@ async function gig(method, path, payload) {
   const key = process.env.GIGSTACK_API_KEY;
   if (!key) throw err(503, "falta_llave", "Falta GIGSTACK_API_KEY en Vercel");
   const r = await fetch(GIG + path, { method, headers:{ Authorization:"Bearer " + key, "Content-Type":"application/json" }, body:payload === undefined ? undefined : JSON.stringify(payload) });
-  const t = await r.text(); let j = null; try { j = t ? JSON.parse(t) : null; } catch (_) { j = { message:t }; }
+  const ct = String(r.headers && r.headers.get ? r.headers.get("content-type") || "" : "");
+  if (/application\/pdf|octet-stream/i.test(ct)) { const buf = Buffer.from(await r.arrayBuffer()); return { status:r.status, ok:r.ok, j:{ data:{ pdf:buf.toString("base64") } } }; }
+  const t = await r.text(); let j = null; try { j = t ? JSON.parse(t) : null; } catch (_) { j = { message:t.slice(0, 300) }; }
   return { status:r.status, ok:r.ok, j:j || {} };
 }
 // mensaje legible de un error de Gigstack (incluye los errores del SAT/PAC que vienen anidados en message)
@@ -26,9 +28,16 @@ function gigError(res) {
   return [typeof m === "string" ? m : "", j.error && typeof j.error === "string" ? j.error : (j.error && j.error.message) || ""].filter(Boolean).join(" · ") || `Gigstack respondió ${res.status}`;
 }
 
-async function checkPin(req, pin) {
+// el navegador no guarda el PIN: con el PIN correcto recibe un pase firmado (12 h); si cambian FACTURAS_PIN en Vercel, los pases viejos dejan de servir
+const firma = data => crypto.createHmac("sha256", "fgig:" + String(process.env.FACTURAS_PIN || "") + ":" + String(process.env.SESSION_SECRET || "")).update(data).digest("base64url");
+function pase() { const exp = String(Date.now() + 12 * 3600e3); return exp + "." + firma(exp); }
+function paseOk(t) { const [exp, sig] = String(t || "").split("."); if (!exp || !sig || Number(exp) < Date.now()) return false; const good = firma(exp);
+  return good.length === sig.length && crypto.timingSafeEqual(Buffer.from(good), Buffer.from(sig)); }
+async function checkPin(req, pin, tok) {
   const ok = process.env.FACTURAS_PIN;
   if (!ok) throw err(503, "falta_pin", "Falta FACTURAS_PIN en Vercel");
+  if (tok && paseOk(tok)) return;
+  if (tok && !pin) throw err(401, "pase", "Tu acceso a Facturación venció: escribe el PIN otra vez");
   const ip = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() || "x";
   const k = "fgig:pinfail:" + crypto.createHash("sha256").update(ip).digest("hex").slice(0, 16);
   let fails = 0; try { fails = Number(await cmd("GET", k)) || 0; } catch (_) {}
@@ -48,7 +57,7 @@ function slim(d) {
   const c = d.client || {}, m = meta(d);
   return { id:d.id, creado:ms(d.created_at), nombre:c.legal_name || c.name || "", rfc:c.tax_id || "", correo:c.email || "", cuenta:m.cuenta || "", total:Number(d.total) || 0,
     forma:d.payment_form || "", conversacion:m.conversacion || "", telefono:telDe(d), folio_bot:m.folio || "", fecha_pago:m.fecha_pago || "", origen:m.origen || "",
-    livemode:d.livemode !== false, serie:d.series || "", status:d.status || (d.draft ? "draft" : "") };
+    livemode:d.livemode !== false, serie:d.series || "", status:d.status || (d.draft ? "draft" : ""), meta:m };
 }
 async function hget(h, id) { try { const v = await cmd("HGET", h, id); return v ? JSON.parse(v) : null; } catch (_) { return null; } }
 async function hset(h, id, obj) { await cmd("HSET", h, id, JSON.stringify(obj)); }
@@ -77,15 +86,42 @@ function cuerpoAviso(evento, x, extra) {
   if (!x.livemode) c.prueba = true; // llave de pruebas de Gigstack → Kapso solo le escribe a los números del equipo
   return c;
 }
+const slimInv = f => { const c = f.client || {}, m = meta(f); return { uuid:f.uuid || "", serie:f.series || "", folio:f.folio_number ?? "", total:Number(f.total) || 0, fecha:ms(f.created_at || f.date),
+  status:f.status || "", correo:String(c.email || "").toLowerCase(), rfc:String(c.tax_id || c.rfc || "").toUpperCase(), nombre:c.legal_name || c.name || "", fecha_pago:m.fecha_pago || "", cuenta:String(m.cuenta || "").toLowerCase(), origen:m.origen || "", folio_bot:m.folio || "" }; };
+const cacheBus = global.__fgigBus || (global.__fgigBus = new Map());
+async function buscarEmitidas(correo, rfc, dias) {
+  correo = String(correo || "").toLowerCase().trim(); rfc = String(rfc || "").toUpperCase().trim();
+  const key = correo + "|" + rfc + "|" + dias, hit = cacheBus.get(key);
+  if (hit && Date.now() - hit.at < 90000) return hit.v;
+  const desde = Date.now() - (dias || 60) * 864e5, out = new Map();
+  const tira = async (q, fields) => {
+    const r = await gig("GET", `/invoices/search?q=${encodeURIComponent(q)}&fields=${encodeURIComponent(fields)}&limit=100`);
+    if (!r.ok) throw err(502, "gigstack", gigError(r));
+    (Array.isArray(r.j.data) ? r.j.data : []).forEach(f => { const x = slimInv(f); if (x.uuid && x.status === "valid" && x.fecha >= desde) out.set(x.uuid, x); });
+  };
+  if (/@/.test(correo)) await tira(correo, "client.email");
+  if (rfc.length >= 12) await tira(rfc, "client.rfc");
+  const v = [...out.values()].filter(x => (!/@/.test(correo) || !x.correo || x.correo === correo || (rfc && x.rfc === rfc)) && (!rfc || !x.rfc || x.rfc === rfc || x.correo === correo)).sort((a, b) => b.fecha - a.fecha);
+  cacheBus.set(key, { at:Date.now(), v }); return v;
+}
+const mismoMonto = (a, b) => Math.abs(Number(a) - Number(b)) < 1;
+// (4.1, Rodrigo) bloquea si ya hay una emitida del mismo pago (metadata.fecha_pago). Sin fecha_pago: aviso si hay una del mismo correo y total en 25 días.
+// En los dos casos solo se sigue con motivo (queda guardado quién y por qué)
+const normF = v => String(v || "").toLowerCase().replace(/\s+/g, " ").trim();
+function duplicadoDe(x, emitidas) {
+  if (x.fecha_pago) { const f = emitidas.find(y => y.fecha_pago && normF(y.fecha_pago) === normF(x.fecha_pago) && true); return f ? { tipo:"bloqueo", f } : null; }
+  const f = emitidas.find(y => mismoMonto(y.total, x.total) && y.correo && y.correo === String(x.correo || "").toLowerCase() && y.fecha >= Date.now() - 25 * 864e5);
+  return f ? { tipo:"aviso", f } : null;
+}
 const limpiaTxt = (s, n) => String(s || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, n);
 
 module.exports = requireAuth(async (req, res) => {
   if (req.method !== "POST") return send(res, 405, { error:"method" });
   const b = await body(req);
-  await checkPin(req, b.pin);
+  await checkPin(req, b.pin, b.tok);
   const op = String(b.op || "");
 
-  if (op === "check") return send(res, 200, { ok:true, llave:!!process.env.GIGSTACK_API_KEY, token:!!process.env.GROWTH_TOKEN });
+  if (op === "check") return send(res, 200, { ok:true, tok:pase(), llave:!!process.env.GIGSTACK_API_KEY, token:!!process.env.GROWTH_TOKEN });
 
   if (op === "list") {
     const out = []; let next = null;
@@ -103,8 +139,12 @@ module.exports = requireAuth(async (req, res) => {
   if (op === "preview") {
     const id = limpiaTxt(b.id, 80); if (!id) return send(res, 400, { error:"id" });
     const r = await gig("POST", "/invoices/draft/" + encodeURIComponent(id) + "/preview");
-    if (!r.ok) return send(res, 200, { ok:false, error:gigError(r) });
-    return send(res, 200, { ok:true, pdf:(r.j.data && r.j.data.pdf) || "" });
+    if (!r.ok) return send(res, 200, { ok:false, error:"Gigstack: " + gigError(r) });
+    const dd = r.j.data || r.j || {};
+    let pdf = dd.pdf || dd.preview_pdf || dd.file || "", url = dd.url || dd.pdf_url || dd.preview_url || "";
+    if (!pdf && !url) { const d = await leerBorrador(id).catch(() => null); pdf = (d && d.preview_pdf) || ""; }
+    if (!pdf && !url) return send(res, 200, { ok:false, error:"Gigstack respondió sin PDF (campos: " + Object.keys(dd).join(", ").slice(0, 120) + ")" });
+    return send(res, 200, { ok:true, pdf:String(pdf).replace(/^data:application\/pdf;base64,/, ""), url });
   }
 
   if (op === "stamp" || op === "reject") {
@@ -122,11 +162,18 @@ module.exports = requireAuth(async (req, res) => {
       const x = { ...slim(d), quien };
       const ahora = new Date().toISOString();
       if (op === "stamp") {
-        const r = await gig("POST", "/invoices/draft/" + encodeURIComponent(id) + "/stamp", { send_email:true });
+        // regla de duplicados: misma factura (correo y RFC) en los últimos 60 días con el mismo total o del mismo pago → solo con motivo
+        const forzar = limpiaTxt(b.forzar, 300);
+        const dd = duplicadoDe(x, await buscarEmitidas(x.correo, x.rfc, 60)), dup = dd && dd.f;
+        if (dup && !forzar) return send(res, 200, { ok:false, duplicado:dup, dupTipo:dd.tipo, error:`Ya existe la factura ${dup.serie}${dup.folio} por $${dup.total}` });
+        // con la llave de pruebas no se manda correo a clientes reales: solo a correos @chambas.ai
+        const sendEmail = x.livemode || /@chambas\.ai$/i.test(x.correo);
+        const r = await gig("POST", "/invoices/draft/" + encodeURIComponent(id) + "/stamp", { send_email:sendEmail });
         if (!r.ok) { const e = gigError(r); await hset(ERR, id, { error:e, at:ahora, quien }); return send(res, 200, { ok:false, error:e }); }
         const inv = r.j.data || {};
         const reg = { estado:"emitida", id, uuid:inv.uuid || "", serie:inv.series || x.serie, folio:inv.folio_number ?? "", nombre:x.nombre, rfc:x.rfc, correo:x.correo, cuenta:x.cuenta,
-          total:Number(inv.total) || x.total, telefono:x.telefono, conversacion:x.conversacion, livemode:x.livemode, aprobado_por:quien, aprobado_en:ahora };
+          total:Number(inv.total) || x.total, telefono:x.telefono, conversacion:x.conversacion, livemode:x.livemode, aprobado_por:quien, aprobado_en:ahora, correo_enviado:sendEmail,
+          ...(dup ? { duplicado_forzado:{ tipo:dd.tipo, factura:`${dup.serie}${dup.folio}`, uuid:dup.uuid, motivo:forzar, quien, at:ahora } } : {}) };
         await hset(LOG, id, reg); try { await cmd("HDEL", ERR, id); } catch (_) {}
         reg.aviso = await avisoKapso(cuerpoAviso("emitida", { ...reg, quien }, { uuid:reg.uuid }));
         await hset(LOG, id, reg);
@@ -144,6 +191,13 @@ module.exports = requireAuth(async (req, res) => {
     } finally { try { await cmd("DEL", lock); } catch (_) { try { await cmd("SET", lock, "x", "PX", "1"); } catch (__) {} } }
   }
 
+  if (op === "buscar") { // facturas emitidas en Gigstack por correo/RFC (para duplicados, “Marcar emitida” y el cierre automático)
+    const items = Array.isArray(b.items) ? b.items.slice(0, 25) : [];
+    const out = {};
+    for (const it of items) { const k = limpiaTxt(it.k, 120); if (!k) continue;
+      try { out[k] = await buscarEmitidas(limpiaTxt(it.correo, 120), limpiaTxt(it.rfc, 20), Math.min(Math.max(Number(it.dias) || 60, 1), 400)); } catch (e) { out[k] = { error:String(e.message || e).slice(0, 200) }; } }
+    return send(res, 200, { ok:true, res:out });
+  }
   if (op === "aviso") { // reintentar el aviso a Kapso de una factura ya timbrada (la factura no se toca)
     const id = limpiaTxt(b.id, 80); const reg = await hget(LOG, id);
     if (!reg || reg.estado !== "emitida") return send(res, 400, { error:"No hay factura timbrada con ese id" });
