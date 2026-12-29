@@ -207,6 +207,19 @@ module.exports = requireAuth(async (req, res) => {
       try { out[k] = await buscarEmitidas(limpiaTxt(it.correo, 120), limpiaTxt(it.rfc, 20), Math.min(Math.max(Number(it.dias) || 60, 1), 400)); } catch (e) { out[k] = { error:String(e.message || e).slice(0, 200) }; } }
     return send(res, 200, { ok:true, res:out });
   }
+  if (op === "correosRfc") { // (29 dic) correos de Gigstack con el mismo RFC, para encontrar pagos hechos desde otro correo del mismo cliente
+    const items = Array.isArray(b.items) ? b.items.slice(0, 25) : [];
+    const out = {};
+    for (const it of items) { const rfc = limpiaTxt(it.rfc, 20).toUpperCase(); if (!/^[A-Z&Ñ]{3,4}\d{6}[A-Z0-9]{3}$/.test(rfc) || rfc === "XAXX010101000") continue;
+      try {
+        const r = await gig("GET", "/clients/search?q=" + encodeURIComponent(rfc));
+        if (!r.ok) { out[rfc] = { error:gigError(r) }; continue; }
+        const mails = new Set();
+        for (const c of (r.j && r.j.data) || []) { if (String(c.tax_id || "").toUpperCase() === rfc && /@/.test(c.email || "")) mails.add(String(c.email).toLowerCase().trim()); }
+        out[rfc] = [...mails];
+      } catch (e) { out[rfc] = { error:String(e.message || e).slice(0, 200) }; } }
+    return send(res, 200, { ok:true, res:out });
+  }
   if (op === "aviso") { // reintentar el aviso a Kapso de una factura ya timbrada (la factura no se toca)
     const id = limpiaTxt(b.id, 80); const reg = await hget(LOG, id);
     if (!reg || reg.estado !== "emitida") return send(res, 400, { error:"No hay factura timbrada con ese id" });
