@@ -3824,7 +3824,7 @@ function nTareas(arr) {
   return n + csv.size;
 }
 // (rendimiento) durante un render() se calcula una sola vez y se reutiliza; fuera de render() se calcula siempre
-let _ttDepth = 0, _ttCache = null;
+let _ttDepth = 0, _ttCache = null, _rowsCache = null; // _rowsCache: rows() una vez por render (igual que todoTasks)
 function todoTasks() { if (!_ttDepth) return todoTasksCalc(); return _ttCache || (_ttCache = todoTasksCalc()); }
 function todoTasksCalc() {
   const tasks = [];
@@ -7045,7 +7045,8 @@ function normalize(r) {
     sueldoSort:m != null && m !== "" ? num(m) : null, tel:fmtTel(r.lada, r.phone), wa:waNum(r.lada, r.phone),
   };
 }
-function rows() {
+function rows() { if (!_ttDepth) return rowsCalc(); return _rowsCache || (_rowsCache = rowsCalc()); }
+function rowsCalc() {
   return raw.map(r => {
     const d = pautaDocs[r.id] || {};
     const p = d.status === "Pautada";
@@ -7076,11 +7077,11 @@ function render() {
   const ae = document.activeElement, fid = ae && ae.id && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") ? ae.id : null;
   const keep = {}; ["kn-txt"].forEach(id => { const el = document.getElementById(id); if (el) keep[id] = el.value; });
   const sel = fid && ae.selectionStart != null ? [ae.selectionStart, ae.selectionEnd] : null;
-  if (!_ttDepth) _ttCache = null; _ttDepth++;
+  if (!_ttDepth) { _ttCache = null; _rowsCache = null; } _ttDepth++;
   try { renderInner(); ldrFade(); }
   catch (e) { console.error(e); const c = document.getElementById("content"); if (c) c.insertAdjacentHTML("afterbegin", `<div class="note" style="border-color:#e03e3e">Error al mostrar esta vista: ${esc(String(e && e.message || e))} <span class="muted">(${esc(String(e && e.stack || "").split("\n")[1] || "").trim()})</span></div>`); }
   finally {
-    _ttDepth--; if (!_ttDepth) _ttCache = null;
+    _ttDepth--; if (!_ttDepth) { _ttCache = null; _rowsCache = null; }
     Object.entries(keep).forEach(([id, v]) => { const el = document.getElementById(id); if (el && !el.value) el.value = v; });
     if (fid) { const el = document.getElementById(fid); if (el && document.activeElement !== el) { el.focus(); if (sel) try { el.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
   }
