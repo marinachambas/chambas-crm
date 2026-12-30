@@ -3823,7 +3823,10 @@ function nTareas(arr) {
   arr.forEach(t => { if (TIPOS_CSV.has(t.tipo)) csv.add(t.tipo + "|" + (t.owner || ownerOf(t) || "") + "|" + (t.diaR || diaTarea(t))); else n++; });
   return n + csv.size;
 }
-function todoTasks() {
+// (rendimiento) durante un render() se calcula una sola vez y se reutiliza; fuera de render() se calcula siempre
+let _ttDepth = 0, _ttCache = null;
+function todoTasks() { if (!_ttDepth) return todoTasksCalc(); return _ttCache || (_ttCache = todoTasksCalc()); }
+function todoTasksCalc() {
   const tasks = [];
   const hoy = localToday();
   // 1) Cuentas $2,500 con más de 5 días de su compra sin usar ninguna vacante
@@ -7073,9 +7076,11 @@ function render() {
   const ae = document.activeElement, fid = ae && ae.id && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") ? ae.id : null;
   const keep = {}; ["kn-txt"].forEach(id => { const el = document.getElementById(id); if (el) keep[id] = el.value; });
   const sel = fid && ae.selectionStart != null ? [ae.selectionStart, ae.selectionEnd] : null;
+  if (!_ttDepth) _ttCache = null; _ttDepth++;
   try { renderInner(); ldrFade(); }
   catch (e) { console.error(e); const c = document.getElementById("content"); if (c) c.insertAdjacentHTML("afterbegin", `<div class="note" style="border-color:#e03e3e">Error al mostrar esta vista: ${esc(String(e && e.message || e))} <span class="muted">(${esc(String(e && e.stack || "").split("\n")[1] || "").trim()})</span></div>`); }
   finally {
+    _ttDepth--; if (!_ttDepth) _ttCache = null;
     Object.entries(keep).forEach(([id, v]) => { const el = document.getElementById(id); if (el && !el.value) el.value = v; });
     if (fid) { const el = document.getElementById(fid); if (el && document.activeElement !== el) { el.focus(); if (sel) try { el.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
   }
@@ -7552,7 +7557,7 @@ document.addEventListener("submit", e => {
   e.preventDefault(); const inp = f.querySelector("[data-facpin]"); facDesbloquear(inp ? inp.value : "");
 });
 document.addEventListener("change", e => {
-  if (e.target && e.target.dataset && e.target.dataset.facquien) { facQuien[e.target.dataset.facquien] = e.target.value; render(); return; }
+  if (e.target && e.target.dataset && e.target.dataset.facquien) { facQuien[e.target.dataset.facquien] = e.target.value; return; } // sin render(): el selector ya muestra lo elegido
   if (e.target && e.target.id === "man-macro") { const sub = $("man-sub"); if (sub) sub.innerHTML = manSubOpts(e.target.value); const vn = $("man-ventana"); if (vn) vn.style.display = "none"; return; }
   if (e.target && e.target.id === "man-sub") { const vn = $("man-ventana"); if (vn) vn.style.display = e.target.value === "__nueva" ? "" : "none"; return; }
   if (e.target && e.target.id === "reasig-file") { const f = e.target.files && e.target.files[0]; e.target.value = ""; reasignarDesdeCsv(f); return; }
