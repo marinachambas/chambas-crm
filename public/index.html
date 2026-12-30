@@ -7071,8 +7071,10 @@ function visible() {
     });
 }
 
+function programarAsignacion() { if (typeof asignarCuentasSinDueno === "function" && accOwnerListo && loadState === "ok") setTimeout(() => asignarCuentasSinDueno(), 0); }
+setInterval(() => { try { programarAsignacion(); } catch (_) {} }, 60 * 1000);
 function render() {
-  if (typeof asignarCuentasSinDueno === "function" && accOwnerListo && loadState === "ok") setTimeout(() => asignarCuentasSinDueno(), 0);
+  // (rendimiento) la asignación de cuentas sin dueño ya no se agenda en cada render(): corre al llegar los datos y cada minuto (programarAsignacion)
   // no perder lo que alguien está escribiendo cuando la vista se vuelve a dibujar
   const ae = document.activeElement, fid = ae && ae.id && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") ? ae.id : null;
   const keep = {}; ["kn-txt"].forEach(id => { const el = document.getElementById(id); if (el) keep[id] = el.value; });
@@ -7342,7 +7344,7 @@ async function load(fromClick = false) {
   } catch (e) {
     loadState = "error"; loadError = { code:e?.code || "upstream_error", message:e?.message || "" };
     if (["needs_reauth", "server_not_connected", "not_in_manifest", "blocked_by_policy", "approval_required"].includes(loadError.code)) raw = [];
-  } finally { loading = false; renderUpdated(); render(); }
+  } finally { loading = false; renderUpdated(); programarAsignacion(); render(); }
 }
 async function initDb() {
   db = await use("db"); user = await use("user");
@@ -7357,7 +7359,7 @@ async function initDb() {
   db.collection("seg_kapso").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); segK = n; render(); }, () => {});
   db.collection("tickets").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); tkCls = { ...n, ...Object.fromEntries(Object.entries(tkCls).filter(([k, v]) => !n[k] || (n[k].at || 0) < (v.at || 0))) }; render(); }, () => {});
   db.collection("pauta_req").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); pautaReq = n; render(); setTimeout(alertasPorPautar, 1500); }, () => {});
-  db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; accOwnerListo = Object.keys(n).length > 0; render(); }, () => {}); // (3.7) una lectura vacía no cuenta como lista
+  db.collection("todo_owner").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); accOwner = n; accOwnerListo = Object.keys(n).length > 0; programarAsignacion(); render(); }, () => {}); // (3.7) una lectura vacía no cuenta como lista
   db.collection("renov_fecha").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); renovFechas = n; render(); }, () => {});
   db.collection("ro_2500").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); ro2500 = n; render(); }, () => {});
   db.collection("resp_feel").onSnapshot(snap => { const n = {}; snap.docs.forEach(d => { const v = d.data(); if (v) n[d.id] = v; }); feel = n; render(); }, () => {});
