@@ -2442,6 +2442,8 @@ GROUP BY 1`;
   } catch (_) { histKey = ""; }
 }
 let pautaReq = {}, todoView = "hoy", todoSub = "seg8";
+// (cargar más) tipos de tarea con más de 50 tarjetas: se dibujan las 50 más recientes y un botón para ver el resto. Se reinicia al cambiar de pestaña.
+const TODO_LIMITE = 50; let todoVerTodo = {}, todoVerTodoKey = "";
 let segCsv = {}, ultSegBase = [];
 const segEnvId = x => (String(x.telefono) + "_" + String(x.vacante || "")).toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 80);
 // "Ya envié el template": cada vacante del CSV del día queda como tarea hecha de su persona (cuenta en Progreso)
@@ -5058,7 +5060,14 @@ function renderTodo(mode = "hoy") {
       ${t.fixedOwner ? `<span class="tag ${OWNER_COLOR[t.owner] || "gray"}" title="Esta tarea siempre la atiende ${esc(t.owner)}">${esc(t.owner)}</span>${ejecDeCuenta(t.acc) && ejecDeCuenta(t.acc) !== t.owner ? `<div class="vs" style="text-align:right;white-space:nowrap" title="Ejecutivo de la cuenta en soporte">soporte: ${tag(ejecDeCuenta(t.acc), OWNER_COLOR[ejecDeCuenta(t.acc)] || "gray")}</div>` : ""}` : t.owner ? `<button class="tag ${OWNER_COLOR[t.owner] || "gray"}" data-todoreasig="${esc(t.key)}" data-todoacc="${esc(t.acc || "")}" title="Clic para pasar la cuenta (con todas sus tareas) al otro ejecutivo">${esc(t.owner)}</button>` : '<span class="muted small">asignando…</span>'}
     </div>`;
   };
-  const html = Object.entries(groups).map(([g, tipos]) => `<div class="todo-group">${Object.entries(tipos).map(([tp, arr]) => `<div class="todo-type"><div class="todo-type-h"><b>${esc(TODO_TIPOS[tp].titulo)}</b> <span class="muted">· ${arr.length}</span></div><div class="todo-instr">${esc(TODO_TIPOS[tp].instr)}${tp === "fac_gig" ? facAprobEditor() : ""}${(tp === "ticket" || tp === "fac_slack") && slkTkState === "error" ? `<div class="small zero" style="margin-top:4px">No se pudo leer Slack #tickets-soporte: ${esc(slkTkErr)}</div>` : ""}</div>${arr.map(item).join("")}</div>`).join("")}</div>`).join("");
+  { const k = `${mode}|${todoGrupo}|${todoSub}|${todoView}`; if (k !== todoVerTodoKey) { todoVerTodo = {}; todoVerTodoKey = k; } }
+  // (cargar más) más de 50 tarjetas de un tipo: solo se arman las 50 más recientes (por día de la tarea); los conteos siguen contando todas
+  const recorta = (tp, arr) => {
+    if (arr.length <= TODO_LIMITE || todoVerTodo[tp]) return arr.map(item).join("");
+    const orden = arr.map((t, i) => ({ t, i, f: String(diaTarea(t) || "") })).sort((a, b) => b.f.localeCompare(a.f) || a.i - b.i).slice(0, TODO_LIMITE).map(x => x.t);
+    return orden.map(item).join("") + `<button class="todo-mas" data-todomas="${esc(tp)}" style="margin:8px 0">Cargar más (${arr.length - TODO_LIMITE} restantes)</button>`;
+  };
+  const html = Object.entries(groups).map(([g, tipos]) => `<div class="todo-group">${Object.entries(tipos).map(([tp, arr]) => `<div class="todo-type"><div class="todo-type-h"><b>${esc(TODO_TIPOS[tp].titulo)}</b> <span class="muted">· ${arr.length}</span></div><div class="todo-instr">${esc(TODO_TIPOS[tp].instr)}${tp === "fac_gig" ? facAprobEditor() : ""}${(tp === "ticket" || tp === "fac_slack") && slkTkState === "error" ? `<div class="small zero" style="margin-top:4px">No se pudo leer Slack #tickets-soporte: ${esc(slkTkErr)}</div>` : ""}</div>${recorta(tp, arr)}</div>`).join("")}</div>`).join("");
   const resumenAtr = mode === "atr" ? `<div class="atr-sum">${TODO_FILTRO_PERSONAS.map(o => { const mine = open.filter(t => t.owner === o); const nMine = nTareas(mine); if (!mine.length) return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <span class="good">al día ✓</span></div>`; const atr = mine.filter(t => t.d && creadaDe(t.d) && creadaDe(t.d) < hoyD && (t.diaR || diaTarea(t)) < hoyD); const nAt = nTareas(atr); const n = Math.max(0, ...atr.map(t => diasHabilesTipo(t.tipo, creadaDe(t.d), hoyD))); return `<div class="atr-p">${tag(o, OWNER_COLOR[o] || "gray")} <b class="${nMine >= 10 ? "zero" : "low"}">${nMine}</b> ${nMine === 1 ? "pendiente" : "pendientes"} <span class="muted small">· ${nMine - nAt} de hoy · ${nAt} ${nAt === 1 ? "atrasada" : "atrasadas"}${nAt ? ` · la más vieja de hace ${n} ${n === 1 ? "día" : "días"}` : ""}</span></div>`; }).join("")}</div>` : "";
   const diagC = todoGrupo === "Contrataciones" ? `<div class="small muted" style="margin-top:8px">Contrataciones: ${contrState === "loading" ? "cargando…" : contrState === "error" ? `<span class="zero">no se pudieron leer (${esc(contrErr)})</span> · <button class="linkbtn small" data-contrretry>Reintentar</button>` : `${contratados.length} candidatos marcaron “contratado” en vacantes activas · ${new Set(contratados.map(c => c.vid)).size} vacantes · ${contratados.filter(c => raw.some(r => r.id === c.vid)).length} en vacantes del CRM${contrErr ? ` · ${esc(contrErr)}` : ""} · fecha: ${contrCol && contrCol !== "-" ? esc(contrCol) : "sin columna"}`}</div>` : "";
   // (4.0) Facturación pide PIN para abrirse
@@ -6891,6 +6900,7 @@ async function initDb() {
 
 document.addEventListener("click", e => {
   { const t0 = e.target;
+    const vm = t0.closest && t0.closest("[data-todomas]"); if (vm) { todoVerTodo[vm.dataset.todomas] = true; render(); return; } // (cargar más)
     const fp = t0.closest && t0.closest("[data-facpdf]"); if (fp) { facVerPdf(fp.dataset.facpdf); return; }
     const ft = t0.closest && t0.closest("[data-factimbrar]"); if (ft) { const tk = todoTasks().find(x => x.key === ft.dataset.factimbrar); if (tk) facTimbrar({ ...tk, owner:ownerOf(tk) }); return; }
     const fn = t0.closest && t0.closest("[data-facnoemitir]"); if (fn) { const tk = todoTasks().find(x => x.key === fn.dataset.facnoemitir); if (tk) facNoEmitir({ ...tk, owner:ownerOf(tk) }); return; }
