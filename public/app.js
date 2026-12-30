@@ -2352,16 +2352,23 @@ WHERE v.status = 'enable' AND v.deleted_at IS NULL AND i.deleted_at IS NULL
   render();
 }
 // ¿El cliente se quejó en Kapso? (resumen de la conversación en "Molesto" o ticket clasificado como queja)
+function quejaKapsoIdx() {
+  const tel = {}; tkRows.forEach(t => { tel[t.id] = t.ph; });
+  const idx = {};
+  Object.entries(tkCls).forEach(([id, c]) => {
+    const p = c.ph || tel[id]; if (!p) return;
+    if ((c.motivos || []).some(m => m === "quejas" || m === "cancelar" || m === "cobro") && c.resumen) (idx[p] ||= []).push(c.resumen);
+  });
+  return idx;
+}
 function quejaKapso(wa) {
   const ph = normPh(wa); if (!ph) return "";
   const out = [];
   const rs = resumenes[ph];
   if (rs && rs.estado === "molesto" && rs.texto) out.push(rs.texto);
-  const tel = {}; tkRows.forEach(t => { tel[t.id] = t.ph; });
-  Object.entries(tkCls).forEach(([id, c]) => {
-    if ((c.ph || tel[id]) !== ph) return;
-    if ((c.motivos || []).some(m => m === "quejas" || m === "cancelar" || m === "cobro") && c.resumen && !out.includes(c.resumen)) out.push(c.resumen);
-  });
+  // (rendimiento) antes, en cada llamada se recorrían todos los tickets (tkRows y tkCls); ahora se arma un índice por teléfono una vez por render. Mismo resultado y mismo orden.
+  const idx = (_ttDepth && _qkIdx) || quejaKapsoIdx(); if (_ttDepth) _qkIdx = idx;
+  (idx[ph] || []).forEach(r => { if (!out.includes(r)) out.push(r); });
   if (!out.length) return "";
   return `<div class="queja-box"><span class="tag red">⚠️ Tuvo una queja en Kapso</span> ${out.slice(0, 2).map(t => `“${esc(t)}”`).join(" · ")}</div>`;
 }
@@ -3316,6 +3323,7 @@ function nTareas(arr) {
 }
 // (rendimiento) durante un render() se calcula una sola vez y se reutiliza; fuera de render() se calcula siempre
 let _ttDepth = 0, _ttCache = null, _rowsCache = null; // _rowsCache: rows() una vez por render (igual que todoTasks)
+let _qkIdx = null, _metIdx = null; // (rendimiento) índices de quejaKapso y metodoDe: una vez por render
 function todoTasks() { if (!_ttDepth) return todoTasksCalc(); return _ttCache || (_ttCache = todoTasksCalc()); }
 function todoTasksCalc() {
   const tasks = [];
@@ -4241,28 +4249,30 @@ const TIPOS_MSG = new Set(["pack0", "quejas", "seg8", "seg10", "seg15", "fac_sol
 const FERIADOS = new Set(["2026-12-25", "2026-12-31",
   "2027-01-01", "2027-02-01", "2027-03-15", "2027-05-01", "2027-09-16", "2027-11-15", "2027-12-25", "2027-12-31"]);
 const esFeriado = f => FERIADOS.has(String(f).slice(0, 10));
-const esDiaMsg = f => { const w = new Date(f + "T12:00:00").getDay(); return w >= 1 && w <= 4 && !esFeriado(f); };
-const esDiaHab = f => { const w = new Date(f + "T12:00:00").getDay(); return w >= 1 && w <= 5 && !esFeriado(f); };
+// (rendimiento) funciones de fecha puras (solo dependen de la fecha y de FERIADOS): se guardan los resultados para no repetir el cálculo con miles de tareas
+const memoF = fn => { const m = new Map(); return x => { if (m.has(x)) return m.get(x); const v = fn(x); if (m.size > 20000) m.clear(); m.set(x, v); return v; }; };
+const esDiaMsg = memoF(f => { const w = new Date(f + "T12:00:00").getDay(); return w >= 1 && w <= 4 && !esFeriado(f); });
+const esDiaHab = memoF(f => { const w = new Date(f + "T12:00:00").getDay(); return w >= 1 && w <= 5 && !esFeriado(f); });
 // días que cubre el CSV de hoy: ayer y, si ayer no fue hábil (fin de semana o feriado), hacia atrás hasta el último día hábil (incluido)
 // ej. lunes → viernes, sábado y domingo · lunes 28 dic → jueves 24, viernes 25 (feriado), sábado 26 y domingo 27
 function diasCubiertos(hoy) { const out = []; let d = sumaDias(hoy, -1); for (let i = 0; i < 10; i++) { out.push(d); if (esDiaHab(d)) break; d = sumaDias(d, -1); } return out.sort(); }
 const siguienteDia = (f, ok) => { if (!f) return f; const x = new Date(f + "T12:00:00"); while (!ok(ymd(x))) x.setDate(x.getDate() + 1); return ymd(x); };
-const laboral = f => siguienteDia(f, esDiaHab);
-const laboralMsg = f => siguienteDia(f, esDiaMsg);
+const laboral = memoF(f => siguienteDia(f, esDiaHab));
+const laboralMsg = memoF(f => siguienteDia(f, esDiaMsg));
 const diasEntre = (a, b, ok) => { if (!a || !b || b <= a) return 0; let n = 0; const x = new Date(a + "T12:00:00"); const end = new Date(b + "T12:00:00"); while (x < end) { x.setDate(x.getDate() + 1); if (ok(ymd(x))) n++; } return n; };
 const diasHabiles = (a, b) => diasEntre(a, b, esDiaHab);
 const diasHabilesTipo = (tipo, a, b) => diasEntre(a, b, TIPOS_MSG.has(tipo) ? esDiaMsg : esDiaHab);
 const laboralTipo = (tipo, f) => TIPOS_MSG.has(tipo) ? laboralMsg(f) : laboral(f);
 // horario de corte (hora de CDMX): lo que sale de lunes a jueves después de las 8 pm pasa al día siguiente;
 // el viernes después de las 5 pm, sábado y domingo pasa al lunes
-const fechaCorte = ts => {
+const fechaCorte = memoF(ts => {
   const t = String(ts || ""), f = t.slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}/.test(f)) return f;
   const h = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(t) ? Number(t.slice(11, 13)) : 0;
   const w = new Date(f + "T12:00:00").getDay();
   const pasa = (w >= 1 && w <= 4 && h >= 20) || (w === 5 && h >= 17);
   return laboral(pasa ? ymd(new Date(new Date(f + "T12:00:00").getTime() + 864e5)) : f);
-};
+});
 const creadaDe = d => d && d.asig ? String(d.asig).slice(0, 10) : laboralTipo(d && d.tipo, fechaCorte((d && d.creada) || ""));
 // día en que le toca a alguien una tarea (si todavía no tiene registro, como si saliera ahorita)
 const diaTarea = t => t.d ? creadaDe(t.d) : t.asig ? String(t.asig).slice(0, 10) : laboralTipo(t.tipo, fechaCorte(hoyMx()));
@@ -5489,10 +5499,17 @@ function mesesRenovando(email) {
   let n = 0; while (t.renMeses[key()]) { n++; atras(); }
   return n;
 }
+function metodoIdx() {
+  const idx = {};
+  (sheetRows || []).forEach(x => { if (!x.metodo) return; const k = x.cliente.toLowerCase(); const c = idx[k]; if (!c || x.d.localeCompare(c.d) > 0) idx[k] = x; });
+  return idx;
+}
 function metodoDe(email) {
   const k = String(email || "").toLowerCase(); if (!k) return "";
   if (sheetTotales[k] && sheetTotales[k].metodo) return sheetTotales[k].metodo;
-  const r = (sheetRows || []).filter(x => x.cliente.toLowerCase() === k && x.metodo).sort((a, b) => b.d.localeCompare(a.d))[0];
+  // (rendimiento) antes se filtraban todas las filas de Revenue por cada cliente; ahora un índice por correo una vez por render (el pago más reciente con método; en empate, el primero de la hoja, igual que el sort estable de antes)
+  const idx = (_ttDepth && _metIdx) || metodoIdx(); if (_ttDepth) _metIdx = idx;
+  const r = idx[k];
   return r ? r.metodo : "";
 }
 function sheetToRenov(d0, d1) {
@@ -6570,11 +6587,11 @@ function render() {
   const ae = document.activeElement, fid = ae && ae.id && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") ? ae.id : null;
   const keep = {}; ["kn-txt"].forEach(id => { const el = document.getElementById(id); if (el) keep[id] = el.value; });
   const sel = fid && ae.selectionStart != null ? [ae.selectionStart, ae.selectionEnd] : null;
-  if (!_ttDepth) { _ttCache = null; _rowsCache = null; } _ttDepth++;
+  if (!_ttDepth) { _ttCache = null; _rowsCache = null; _qkIdx = null; _metIdx = null; } _ttDepth++;
   try { renderInner(); ldrFade(); }
   catch (e) { console.error(e); const c = document.getElementById("content"); if (c) c.insertAdjacentHTML("afterbegin", `<div class="note" style="border-color:#e03e3e">Error al mostrar esta vista: ${esc(String(e && e.message || e))} <span class="muted">(${esc(String(e && e.stack || "").split("\n")[1] || "").trim()})</span></div>`); }
   finally {
-    _ttDepth--; if (!_ttDepth) { _ttCache = null; _rowsCache = null; }
+    _ttDepth--; if (!_ttDepth) { _ttCache = null; _rowsCache = null; _qkIdx = null; _metIdx = null; }
     Object.entries(keep).forEach(([id, v]) => { const el = document.getElementById(id); if (el && !el.value) el.value = v; });
     if (fid) { const el = document.getElementById(fid); if (el && document.activeElement !== el) { el.focus(); if (sel) try { el.setSelectionRange(sel[0], sel[1]); } catch (_) {} } }
   }
