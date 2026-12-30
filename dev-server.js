@@ -10,6 +10,6 @@ http.createServer(async (req, res) => {
   }
   const file = path.join(__dirname, "public", u.pathname === "/" ? "index.html" : u.pathname);
   if (!file.startsWith(path.join(__dirname, "public")) || !fs.existsSync(file)) { res.statusCode = 404; return res.end("no"); }
-  res.setHeader("Content-Type", file.endsWith(".js") ? "text/javascript" : "text/html; charset=utf-8");
+  res.setHeader("Content-Type", file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html; charset=utf-8");
   fs.createReadStream(file).pipe(res);
 }).listen(process.env.PORT || 3000, () => console.log("http://localhost:" + (process.env.PORT || 3000)));
