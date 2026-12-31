@@ -695,7 +695,7 @@ function facGigBloque(t) {
       return fila("Pago", pg.cargando ? '<span class="muted">revisando el sheet Revenue…</span>' : pg.ok ? (pg.otro ? `<span class="tag yellow">Pago con otro correo</span> ✓ ${esc(pg.txt)}` : `✓ ${esc(pg.txt)}`) : `<span class="tag red">Pago no coincide</span> <span style="color:var(--red-text,#e03e3e)">${esc(pg.txt)}</span>`); })()}
     ${(() => { const du = facDuplicado(x); t._dup = du;
       return du.cargando ? fila("Duplicados", '<span class="muted">revisando Gigstack…</span>') : du.error ? fila("Duplicados", `<span style="color:var(--red-text,#e03e3e)">no se pudo revisar: ${esc(du.error)}</span>`)
-        : du.dup ? `<div class="small" style="margin-top:4px"><span class="tag ${du.tipo === "bloqueo" ? "red" : "yellow"}">${du.tipo === "bloqueo" ? "Ya existe la factura" : "Ojo: ya hay una factura del mismo correo y monto,"} ${esc(facFolio(du.dup))} del ${esc(facFechaMs(du.dup.fecha))} por ${esc(money(du.dup.total))}</span> <span class="muted">${esc(du.dup.uuid)}${du.tipo === "bloqueo" ? " · mismo pago (" + esc(du.dup.fecha_pago) + ")" : " · para timbrar otra hay que escribir el motivo"}</span></div>` : fila("Duplicados", x.fecha_pago ? "✓ no hay factura de este pago" : "✓ no hay otra del mismo correo y monto en 25 días"); })()}
+        : du.dup ? `<div class="small" style="margin-top:4px"><span class="tag ${du.tipo === "bloqueo" ? "red" : "yellow"}">${du.amano ? "Ya emitida a mano:" : du.tipo === "bloqueo" ? "Ya existe la factura" : "Ojo: ya hay una factura del mismo correo y monto,"} ${esc(facFolio(du.dup))} del ${esc(facFechaMs(du.dup.fecha))} por ${esc(money(du.dup.total))}</span> <span class="muted">${esc(du.dup.uuid)}${du.amano ? " · mismo cliente y monto, hecha fuera del bot. Si es la misma, pica “Ya se emitió”" : du.tipo === "bloqueo" ? " · mismo pago (" + esc(du.dup.fecha_pago) + ")" : " · para timbrar otra hay que escribir el motivo"}</span></div>` : fila("Duplicados", x.fecha_pago ? "✓ no hay factura de este pago" : "✓ no hay otra del mismo correo y monto en 25 días"); })()}
     ${(t.slkLines || []).length ? `<div class="v-mail" style="margin-top:4px"><span class="muted">Ticket de Slack:</span></div>${t.slkLines.map(l => `<div class="v-mail">${l}</div>`).join("")}` : ""}
     ${t.revision ? `<div class="small" style="margin-top:4px"><span class="tag orange">A revisión</span> <span class="muted">no encontré ejecutivo para esta cuenta (no ha publicado o no se encontró la cuenta)</span></div>` : ""}
     ${x.error ? `<div class="small" style="margin-top:6px;color:var(--red-text,#e03e3e)">⚠️ Gigstack no la timbró: ${esc(x.error.error || x.error)} <span class="muted">(${esc(x.error.quien || "")}${x.error.at ? ", " + esc(fechaHora(x.error.at)) : ""})</span> — corrígelo con el cliente; si los datos están mal, usa “No emitir”.</div>` : ""}
@@ -704,6 +704,7 @@ function facGigBloque(t) {
       <label class="small muted">Aprueba <select data-facquien="${esc(id)}" ${busy ? "disabled" : ""} style="margin-left:4px;padding:4px 6px;border-radius:6px">${opts.map(n => `<option ${n === def ? "selected" : ""}>${esc(n)}</option>`).join("")}${def ? "" : '<option value="" selected>Elige…</option>'}</select></label>
       <button class="end-btn" data-facpdf="${esc(id)}" ${busy ? "disabled" : ""}>Ver PDF</button>
       ${(() => { const pg = t._pago || {}, du = t._dup || {}; const bloq = pg.mal || pg.cargando || du.cargando || du.error;
+        if (du.amano) return `<button class="btn-primary" data-facamano="${esc(t.key)}" ${busy || !def ? "disabled" : ""} title="Borra el borrador del bot sin avisar al cliente">Ya se emitió ${esc(facFolio(du.dup))}</button><button class="end-btn" data-facforzar="${esc(t.key)}" ${busy || !def || pg.mal || pg.cargando ? "disabled" : ""} title="Solo con motivo; queda guardado quién lo hizo">Timbrar de todos modos…</button>`;
         if (du.dup) return `<button class="${du.tipo === "bloqueo" ? "end-btn" : "btn-primary"}" data-facforzar="${esc(t.key)}" ${busy || !def || pg.mal || pg.cargando ? "disabled" : ""} title="Solo con motivo; queda guardado quién lo hizo">${du.tipo === "bloqueo" ? "Timbrar de todos modos…" : "Timbrar (con motivo)…"}</button>`;
         return `<button class="btn-primary" data-factimbrar="${esc(t.key)}" ${busy || !def || bloq ? "disabled" : ""} title="${pg.mal ? "El pago no coincide con el cliente" : bloq ? "Revisando pago y duplicados…" : ""}">${busy ? "Procesando…" : "Timbrar"}</button>`; })()}
       <button class="end-btn" data-facnoemitir="${esc(t.key)}" ${busy || !def ? "disabled" : ""}>No emitir</button>
@@ -736,6 +737,22 @@ async function facTimbrar(t, forzar) {
       else if (j.yaNo) cargarFacGig(true);
       else if (!j.ocupado) facGig = { ...facGig, rows:facGig.rows.map(y => y.id === id ? { ...y, error:{ error:j.error, quien, at:new Date().toISOString() } } : y) };
     }
+  } catch (e) { facMsg[id] = { ok:false, txt:String(e.message || e) }; }
+  facBusy.delete(id); render();
+}
+// (31 dic) Ya se emitió a mano en Gigstack: se borra el borrador del bot sin avisar al cliente y la tarea queda cerrada con el folio
+async function facYaEmitida(t) {
+  const x = t.gig, id = x.id, quien = facQuien[id] || NOMBRE_APRUEBA[t.owner] || t.owner, du = (t._dup || facDuplicado(x)).dup;
+  if (!quien || !du || facBusy.has(id)) return;
+  if (!confirm(`La factura ${facFolio(du)} por ${money(du.total)} ya se emitió a mano.\n\nSe borra el borrador del bot en Gigstack (no se le avisa al cliente). ¿Continuar?`)) return;
+  facBusy.add(id); delete facMsg[id]; render();
+  try {
+    const j = await facApi("amano", { id, quien, uuid:du.uuid });
+    if (j.ok) {
+      await facMarcarTodo(t, `ya emitida a mano (${quien}) · folio ${facFolio(du)} · UUID ${du.uuid}`);
+      facGig = { ...facGig, rows:facGig.rows.filter(y => y.id !== id) };
+      toast(`Listo: borrador borrado · ya estaba emitida ${facFolio(du)}`); cargarFacLog(true);
+    } else { facMsg[id] = { ok:false, txt:j.error || "No se pudo" }; if (j.yaNo) cargarFacGig(true); }
   } catch (e) { facMsg[id] = { ok:false, txt:String(e.message || e) }; }
   facBusy.delete(id); render();
 }
@@ -833,7 +850,11 @@ function facDuplicado(x) {
   const em = facEmitidasDe("d:" + x.id, x.correo, x.rfc, 60);
   if (em === undefined) return { cargando:true };
   if (!Array.isArray(em)) return { error:em.error };
-  if (x.fecha_pago) { const d = em.find(f => f.fecha_pago && normFP(f.fecha_pago) === normFP(x.fecha_pago)); return d ? { dup:d, tipo:"bloqueo" } : {}; }
+  if (x.fecha_pago) { const d = em.find(f => f.fecha_pago && normFP(f.fecha_pago) === normFP(x.fecha_pago)); if (d) return { dup:d, tipo:"bloqueo" };
+    // (31 dic) emitida a mano: sin fecha_pago, mismo RFC o correo y mismo total, hecha después del borrador (o hasta 2 días antes)
+    const rfc = String(x.rfc || "").toUpperCase(), correo = String(x.correo || "").toLowerCase(), desde = (x.creado || Date.now()) - 2 * 864e5;
+    const m = em.find(f => !f.fecha_pago && Math.abs(f.total - x.total) < 1 && ((rfc && f.rfc === rfc) || (correo && f.correo === correo)) && f.fecha >= desde);
+    return m ? { dup:m, tipo:"bloqueo", amano:true } : {}; }
   const d = em.find(f => Math.abs(f.total - x.total) < 1 && f.correo === String(x.correo || "").toLowerCase() && f.fecha >= Date.now() - 25 * 864e5);
   return d ? { dup:d, tipo:"aviso" } : {};
 }
@@ -6905,6 +6926,7 @@ document.addEventListener("click", e => {
     const ft = t0.closest && t0.closest("[data-factimbrar]"); if (ft) { const tk = todoTasks().find(x => x.key === ft.dataset.factimbrar); if (tk) facTimbrar({ ...tk, owner:ownerOf(tk) }); return; }
     const fn = t0.closest && t0.closest("[data-facnoemitir]"); if (fn) { const tk = todoTasks().find(x => x.key === fn.dataset.facnoemitir); if (tk) facNoEmitir({ ...tk, owner:ownerOf(tk) }); return; }
     if (t0.closest && t0.closest("[data-facreload]")) { Object.keys(facDup).forEach(k => delete facDup[k]); cargarFacGig(true); return; }
+    const fm = t0.closest && t0.closest("[data-facamano]"); if (fm) { const tk = todoTasks().find(x => x.key === fm.dataset.facamano); if (tk) { const o = ownerOf(tk); facYaEmitida({ ...tk, owner:o, _dup:facDuplicado(tk.gig) }); } return; }
     const ff = t0.closest && t0.closest("[data-facforzar]"); if (ff) { const tk = todoTasks().find(x => x.key === ff.dataset.facforzar); if (tk) { const o = ownerOf(tk); facTimbrar({ ...tk, owner:o, _dup:facDuplicado(tk.gig) }, true); } return; }
     const fse = t0.closest && t0.closest("[data-facslkemit]"); if (fse) { const tk = todoTasks().find(x => x.key === fse.dataset.facslkemit); if (tk) facBuscarParaLigar(tk.key, tk.a.email, facSlackRfc(tk), facDesde(tk)); return; }
     const fsn = t0.closest && t0.closest("[data-facslkno]"); if (fsn) { const tk = todoTasks().find(x => x.key === fsn.dataset.facslkno); if (!tk) return;

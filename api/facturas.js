@@ -108,8 +108,14 @@ const mismoMonto = (a, b) => Math.abs(Number(a) - Number(b)) < 1;
 // (4.1, Rodrigo) bloquea si ya hay una emitida del mismo pago (metadata.fecha_pago). Sin fecha_pago: aviso si hay una del mismo correo y total en 25 días.
 // En los dos casos solo se sigue con motivo (queda guardado quién y por qué)
 const normF = v => String(v || "").toLowerCase().replace(/\s+/g, " ").trim();
+// (31 dic, Rodrigo) factura emitida a mano: sin fecha_pago, mismo RFC o correo y mismo total, hecha después del borrador (o hasta 2 días antes) → bloqueo
+function aManoDe(x, emitidas) {
+  const rfc = String(x.rfc || "").toUpperCase(), correo = String(x.correo || "").toLowerCase(), desde = (x.creado || Date.now()) - 2 * 864e5;
+  return emitidas.find(y => !y.fecha_pago && mismoMonto(y.total, x.total) && ((rfc && y.rfc === rfc) || (correo && y.correo === correo)) && y.fecha >= desde) || null;
+}
 function duplicadoDe(x, emitidas) {
-  if (x.fecha_pago) { const f = emitidas.find(y => y.fecha_pago && normF(y.fecha_pago) === normF(x.fecha_pago) && true); return f ? { tipo:"bloqueo", f } : null; }
+  if (x.fecha_pago) { const f = emitidas.find(y => y.fecha_pago && normF(y.fecha_pago) === normF(x.fecha_pago) && true); if (f) return { tipo:"bloqueo", f };
+    const m = aManoDe(x, emitidas); return m ? { tipo:"bloqueo", f:m, amano:true } : null; }
   const f = emitidas.find(y => mismoMonto(y.total, x.total) && y.correo && y.correo === String(x.correo || "").toLowerCase() && y.fecha >= Date.now() - 25 * 864e5);
   return f ? { tipo:"aviso", f } : null;
 }
@@ -156,10 +162,11 @@ module.exports = requireAuth(async (req, res) => {
     return send(res, 200, { ok:true, pdf:String(pdf).replace(/^data:application\/pdf;base64,/, ""), url });
   }
 
-  if (op === "stamp" || op === "reject") {
-    const id = limpiaTxt(b.id, 80), quien = limpiaTxt(b.quien, 40), motivo = limpiaTxt(b.motivo, 300);
+  if (op === "stamp" || op === "reject" || op === "amano") {
+    const id = limpiaTxt(b.id, 80), quien = limpiaTxt(b.quien, 40), motivo = limpiaTxt(b.motivo, 300), uuidMano = limpiaTxt(b.uuid, 60).toUpperCase();
     if (!id || !quien) return send(res, 400, { error:"Falta quién aprueba" });
     if (op === "reject" && !motivo) return send(res, 400, { error:"Falta el motivo" });
+    if (op === "amano" && !uuidMano) return send(res, 400, { error:"Falta la factura emitida" });
     // un solo timbrado por borrador: candado en Redis mientras se procesa
     const lock = "fgig:lock:" + id;
     const got = await cmd("SET", lock, quien, "NX", "PX", "120000");
@@ -186,6 +193,17 @@ module.exports = requireAuth(async (req, res) => {
         await hset(LOG, id, reg); try { await cmd("HDEL", ERR, id); } catch (_) {}
         reg.aviso = await avisoKapso(cuerpoAviso("emitida", { ...reg, quien }, { uuid:reg.uuid }));
         await hset(LOG, id, reg);
+        return send(res, 200, { ok:true, reg });
+      }
+      if (op === "amano") {
+        // (31 dic) Ya se emitió a mano: se confirma en Gigstack que la factura existe (mismo cliente y monto) y se borra el borrador. Sin aviso al cliente (ya tiene su factura).
+        const f = (await buscarEmitidas(x.correo, x.rfc, 60)).find(y => y.uuid.toUpperCase() === uuidMano);
+        if (!f || !mismoMonto(f.total, x.total)) return send(res, 200, { ok:false, error:"No encontré esa factura en Gigstack con el mismo cliente y monto. No se borró el borrador." });
+        const del = await gig("DELETE", "/invoices/draft/" + encodeURIComponent(id));
+        if (!del.ok && del.status !== 404) return send(res, 200, { ok:false, error:"No se pudo borrar el borrador en Gigstack: " + gigError(del) });
+        const reg = { estado:"emitida", a_mano:true, id, uuid:f.uuid, serie:f.serie, folio:f.folio, nombre:x.nombre, rfc:x.rfc, correo:x.correo, cuenta:x.cuenta, total:f.total, telefono:x.telefono,
+          conversacion:x.conversacion, livemode:x.livemode, aprobado_por:quien, aprobado_en:ahora, correo_enviado:false, nota:"emitida a mano en Gigstack; se borró el borrador del bot" };
+        await hset(LOG, id, reg); try { await cmd("HDEL", ERR, id); } catch (_) {}
         return send(res, 200, { ok:true, reg });
       }
       // No emitir: primero el aviso a Kapso (todavía puede leer el borrador); si falla, no se borra y se puede reintentar
